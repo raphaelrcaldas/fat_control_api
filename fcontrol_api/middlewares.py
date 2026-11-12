@@ -54,12 +54,6 @@ async def validate_token(request: Request, call_next):
     if auth_header and auth_header.startswith('Bearer '):
         token = auth_header.split(' ')[1]
     else:
-        logger.warning(
-            f'Token ausente | '
-            f'Path: {request.url.path} | '
-            f'IP: {request.client.host} | '
-            f'User-Agent: {request.headers.get("user-agent", "unknown")}'
-        )
         return JSONResponse(
             status_code=401,
             content=ApiErrorResponse(
