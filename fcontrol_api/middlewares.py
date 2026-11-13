@@ -78,12 +78,7 @@ async def validate_token(request: Request, call_next):
         if not app_client:
             raise PyJWTError('app_client ausente no token')
 
-    except PyJWTError as e:
-        logger.warning(
-            f'Token inválido: {e} | '
-            f'Path: {request.url.path} | '
-            f'IP: {request.client.host}'
-        )
+    except PyJWTError:
         return JSONResponse(
             status_code=401,
             content=ApiErrorResponse(
