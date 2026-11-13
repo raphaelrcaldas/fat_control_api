@@ -69,6 +69,7 @@ def _custo_pernoite(
     ac_desloc,
     soldos_cache,
     vals_cache,
+    dias_gratificacao: list[date] | None = None,
 ):
     custo = {
         'subtotal': Decimal('0'),
@@ -80,10 +81,14 @@ def _custo_pernoite(
 
     dias_validos = listar_datas_entre(ini, fim)
 
-    # Para gratificação, processa TODOS os dias (2% do soldo por dia)
+    # Para gratificação, processa as datas únicas atribuídas a este pernoite
+    # (2% do soldo por dia).
     # Para diárias normais, processa todos exceto o último (tratado separado)
     if sit == 'g':
-        for dia in dias_validos:
+        dias_custo = (
+            dias_validos if dias_gratificacao is None else dias_gratificacao
+        )
+        for dia in dias_custo:
             soldo_dia = _buscar_soldo_por_dia(pg, dia, soldos_cache)
             valor_dia = _q(soldo_dia * Decimal('0.02'))
 
@@ -182,6 +187,21 @@ def calcular_custos_frag_mis(
     total_dias_missao = 0
     total_diarias_missao = 0
 
+    # Uma data compartilhada por dois pernoites gera gratificação uma vez.
+    # Atribuímos cada data ao primeiro pernoite em ordem cronológica para
+    # manter os subtotais por pernoite determinísticos.
+    dias_gratificacao_por_pernoite = {}
+    datas_gratificacao_processadas = set()
+    for pnt in sorted(
+        pernoites,
+        key=lambda item: (item.data_ini, item.data_fim, item.id),
+    ):
+        datas_pernoite = set(listar_datas_entre(pnt.data_ini, pnt.data_fim))
+        dias_gratificacao_por_pernoite[pnt.id] = sorted(
+            datas_pernoite - datas_gratificacao_processadas
+        )
+        datas_gratificacao_processadas.update(datas_pernoite)
+
     # 1. Extrair combinações únicas de (p_g, sit)
     combinacoes_pg_sit = {(uf.p_g, uf.sit) for uf in users_frag}
 
@@ -204,6 +224,7 @@ def calcular_custos_frag_mis(
         # 3. Para cada combinação (p_g, sit), calcular custo
         dias_pernoite = 0
         diarias_pernoite = 0
+        dias_gratificacao_pernoite = 0
 
         for p_g, sit in combinacoes_pg_sit:
             pg_sit_key = chave_pg_sit(p_g, sit)
@@ -221,6 +242,7 @@ def calcular_custos_frag_mis(
                 pnt.acrec_desloc,
                 soldos_cache,
                 valores_cache,
+                dias_gratificacao_por_pernoite[pernoite_id],
             )
 
             # Armazenar custo no pernoite (float só no limite do JSONB;
@@ -245,13 +267,12 @@ def calcular_custos_frag_mis(
                 dias_pernoite = custo['dias']
                 for val in custo['vals']:
                     diarias_pernoite += val['qtd']
+            elif sit == 'g' and dias_gratificacao_pernoite == 0:
+                dias_gratificacao_pernoite = custo['dias']
 
         # Se todos forem gratificação, usar dias do primeiro
         if dias_pernoite == 0 and combinacoes_pg_sit:
-            p_g, sit = next(iter(combinacoes_pg_sit))
-            pg_sit_key = chave_pg_sit(p_g, sit)
-            # Recalcular dias para gratificação (todos os dias)
-            dias_pernoite = len(listar_datas_entre(pnt.data_ini, pnt.data_fim))
+            dias_pernoite = dias_gratificacao_pernoite
 
         # Atualizar dias no pernoite
         custos_jsonb[pernoite_key]['dias'] = dias_pernoite

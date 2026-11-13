@@ -217,3 +217,97 @@ def test_multiplos_pernoites(
     assert resultado['pernoite_2']['pg_cp_sit_c']['subtotal'] == 837.50
     total = resultado['totais_pg_sit']['pg_cp_sit_c']['total_valor']
     assert total == 850.00 + 837.50
+
+
+def test_gratificacao_nao_duplica_data_em_pernoite_de_um_dia(
+    valores_diarias_cache, soldos_cache, grupos_pg, grupos_cidade
+):
+    """Data compartilhada não gera gratificação duas vezes, mesmo com meia."""
+    frag_mis = CustoFragMisInput(acrec_desloc=False)
+    users_frag = [
+        CustoUserFragInput(p_g=PostoGradEnum.CP, sit='g'),
+    ]
+    pernoites = [
+        CustoPernoiteInput(
+            id=1,
+            data_ini=date(2026, 2, 1),
+            data_fim=date(2026, 2, 3),
+            meia_diaria=False,
+            acrec_desloc=False,
+            cidade_codigo=3550308,
+        ),
+        CustoPernoiteInput(
+            id=2,
+            data_ini=date(2026, 2, 3),
+            data_fim=date(2026, 2, 3),
+            meia_diaria=True,
+            acrec_desloc=False,
+            cidade_codigo=9999999,
+        ),
+    ]
+
+    resultado = calcular_custos_frag_mis(
+        frag_mis=frag_mis,
+        users_frag=users_frag,
+        pernoites=pernoites,
+        grupos_pg=grupos_pg,
+        grupos_cidade=grupos_cidade,
+        valores_cache=valores_diarias_cache,
+        soldos_cache=soldos_cache,
+    )
+
+    assert resultado['total_dias'] == 3
+    assert resultado['totais_pg_sit']['pg_cp_sit_g']['total_valor'] == 598.56
+    assert resultado['pernoite_1']['pg_cp_sit_g']['subtotal'] == 598.56
+    assert resultado['pernoite_1']['pg_cp_sit_g']['vals'][0]['qtd'] == 3
+    assert resultado['pernoite_2']['dias'] == 0
+    assert resultado['pernoite_2']['pg_cp_sit_g']['subtotal'] == 0
+    assert resultado['pernoite_2']['pg_cp_sit_g']['vals'] == []
+
+
+def test_gratificacao_compartilhada_independe_da_ordem_dos_pernoites(
+    valores_diarias_cache, soldos_cache, grupos_pg, grupos_cidade
+):
+    """Datas compartilhadas são iguais com qualquer ordem dos pernoites."""
+    frag_mis = CustoFragMisInput(acrec_desloc=False)
+    users_frag = [
+        CustoUserFragInput(p_g=PostoGradEnum.CP, sit='g'),
+    ]
+    primeiro = CustoPernoiteInput(
+        id=1,
+        data_ini=date(2026, 2, 1),
+        data_fim=date(2026, 2, 3),
+        meia_diaria=False,
+        acrec_desloc=False,
+        cidade_codigo=3550308,
+    )
+    segundo = CustoPernoiteInput(
+        id=2,
+        data_ini=date(2026, 2, 3),
+        data_fim=date(2026, 2, 5),
+        meia_diaria=False,
+        acrec_desloc=False,
+        cidade_codigo=9999999,
+    )
+
+    resultados = [
+        calcular_custos_frag_mis(
+            frag_mis=frag_mis,
+            users_frag=users_frag,
+            pernoites=pernoites,
+            grupos_pg=grupos_pg,
+            grupos_cidade=grupos_cidade,
+            valores_cache=valores_diarias_cache,
+            soldos_cache=soldos_cache,
+        )
+        for pernoites in ([primeiro, segundo], [segundo, primeiro])
+    ]
+
+    for resultado in resultados:
+        assert resultado['total_dias'] == 5
+        total = resultado['totais_pg_sit']['pg_cp_sit_g']['total_valor']
+        assert total == 997.60
+        assert resultado['pernoite_1']['dias'] == 3
+        assert resultado['pernoite_1']['pg_cp_sit_g']['subtotal'] == 598.56
+        assert resultado['pernoite_2']['dias'] == 2
+        assert resultado['pernoite_2']['pg_cp_sit_g']['subtotal'] == 399.04
