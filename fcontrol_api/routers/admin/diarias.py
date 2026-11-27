@@ -12,6 +12,7 @@ from fcontrol_api.models.cegep.diarias import DiariaValor, GrupoCidade, GrupoPg
 from fcontrol_api.models.cegep.missoes import FragMis, PernoiteFrag, UserFrag
 from fcontrol_api.models.shared.estados_cidades import Cidade
 from fcontrol_api.models.shared.posto_grad import PostoGrad
+from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.cegep.diaria import (
     DiariaValorCreate,
     DiariaValorPublic,
@@ -20,11 +21,18 @@ from fcontrol_api.schemas.cegep.diaria import (
     GrupoPgPublic,
 )
 from fcontrol_api.schemas.response import ApiResponse
-from fcontrol_api.services.missao import recalcular_custos_missoes
+from fcontrol_api.security import get_current_user
+from fcontrol_api.services.custos import fotografar_caches_custo
+from fcontrol_api.services.missao import (
+    bloquear_referencias_custo,
+    mensagem_sem_referencia,
+    recalcular_custos_missoes,
+)
 from fcontrol_api.services.vigencia import garantir_sem_sobreposicao
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 # Tabelas de valores de diária/grupos (referência financeira nacional):
 # control-plane de sistema. O gate `require_system_admin` é aplicado uma
@@ -135,8 +143,11 @@ async def get_diaria_valor(valor_id: int, session: Session):
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[DiariaValorPublic],
 )
-async def create_diaria_valor(data: DiariaValorCreate, session: Session):
+async def create_diaria_valor(
+    data: DiariaValorCreate, session: Session, current_user: CurrentUser
+):
     """Cria um novo valor de diária"""
+    await bloquear_referencias_custo(session, exclusiva=True)
     if data.data_fim and data.data_fim <= data.data_inicio:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
@@ -154,9 +165,14 @@ async def create_diaria_valor(data: DiariaValorCreate, session: Session):
         )
     )
 
+    referencias_antes = await fotografar_caches_custo(session)
+
     if anterior:
         nova_data_fim = data.data_inicio - timedelta(days=1)
-        if nova_data_fim < anterior.data_inicio:
+        # A vigência anterior precisa terminar depois de começar (a tabela
+        # exige `data_inicio < data_fim`): começar no dia seguinte ao início
+        # dela também é recusado, em vez de estourar a restrição (500).
+        if nova_data_fim <= anterior.data_inicio:
             raise HTTPException(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail=(
@@ -191,7 +207,15 @@ async def create_diaria_valor(data: DiariaValorCreate, session: Session):
     session.add(new_valor)
     await session.flush()
 
-    await recalcular_custos_missoes(data.data_inicio, data.data_fim, session)
+    # Autoencerrar a referência aberta altera também as datas posteriores
+    # ao fim da nova vigência; o recálculo deve manter esse extremo aberto.
+    resultado = await recalcular_custos_missoes(
+        data.data_inicio,
+        None if anterior else data.data_fim,
+        session,
+        user_id=current_user.id,
+        referencias_antes=referencias_antes,
+    )
 
     await session.commit()
     await session.refresh(new_valor)
@@ -206,7 +230,10 @@ async def create_diaria_valor(data: DiariaValorCreate, session: Session):
             data_fim=new_valor.data_fim,
             status=calculate_status(new_valor.data_inicio, new_valor.data_fim),
         ),
-        message='Valor de diária criado com sucesso',
+        message=(
+            'Valor de diária criado com sucesso'
+            + mensagem_sem_referencia(resultado)
+        ),
     )
 
 
@@ -215,9 +242,13 @@ async def create_diaria_valor(data: DiariaValorCreate, session: Session):
     response_model=ApiResponse[DiariaValorPublic],
 )
 async def update_diaria_valor(
-    valor_id: int, data: DiariaValorUpdate, session: Session
+    valor_id: int,
+    data: DiariaValorUpdate,
+    session: Session,
+    current_user: CurrentUser,
 ):
     """Atualiza um valor de diária existente"""
+    await bloquear_referencias_custo(session, exclusiva=True)
     db_valor = await session.scalar(
         select(DiariaValor).where(DiariaValor.id == valor_id)
     )
@@ -259,6 +290,8 @@ async def update_diaria_valor(
             excluir_id=valor_id,
         )
 
+    referencias_antes = await fotografar_caches_custo(session)
+
     for key, value in update_data.items():
         setattr(db_valor, key, value)
 
@@ -266,10 +299,17 @@ async def update_diaria_valor(
 
     # Recalcular com uniao dos periodos (antigo + novo)
     inicio_min = min(old_inicio, data_inicio)
-    fins = [f for f in (old_fim, data_fim) if f is not None]
-    fim_max = max(fins) if fins else None
+    fim_max = (
+        None if old_fim is None or data_fim is None else max(old_fim, data_fim)
+    )
 
-    await recalcular_custos_missoes(inicio_min, fim_max, session)
+    resultado = await recalcular_custos_missoes(
+        inicio_min,
+        fim_max,
+        session,
+        user_id=current_user.id,
+        referencias_antes=referencias_antes,
+    )
 
     await session.commit()
     await session.refresh(db_valor)
@@ -284,7 +324,10 @@ async def update_diaria_valor(
             data_fim=db_valor.data_fim,
             status=calculate_status(db_valor.data_inicio, db_valor.data_fim),
         ),
-        message='Valor de diária atualizado com sucesso',
+        message=(
+            'Valor de diária atualizado com sucesso'
+            + mensagem_sem_referencia(resultado)
+        ),
     )
 
 
@@ -292,8 +335,11 @@ async def update_diaria_valor(
     '/valores/{valor_id}',
     response_model=ApiResponse[None],
 )
-async def delete_diaria_valor(valor_id: int, session: Session):
+async def delete_diaria_valor(
+    valor_id: int, session: Session, current_user: CurrentUser
+):
     """Deleta um valor de diária"""
+    await bloquear_referencias_custo(session, exclusiva=True)
     db_valor = await session.scalar(
         select(DiariaValor).where(DiariaValor.id == valor_id)
     )
@@ -333,14 +379,27 @@ async def delete_diaria_valor(valor_id: int, session: Session):
     del_inicio = db_valor.data_inicio
     del_fim = db_valor.data_fim
 
+    referencias_antes = await fotografar_caches_custo(session)
+
     await session.delete(db_valor)
     await session.flush()
 
-    await recalcular_custos_missoes(del_inicio, del_fim, session)
+    resultado = await recalcular_custos_missoes(
+        del_inicio,
+        del_fim,
+        session,
+        user_id=current_user.id,
+        referencias_antes=referencias_antes,
+    )
 
     await session.commit()
 
-    return success_response(message='Valor de diária deletado com sucesso')
+    return success_response(
+        message=(
+            'Valor de diária deletado com sucesso'
+            + mensagem_sem_referencia(resultado)
+        )
+    )
 
 
 @router.get(

@@ -358,3 +358,34 @@ async def test_create_diaria_valor_no_auto_close_different_group(
 
     await session.refresh(valor_existente)
     assert valor_existente.data_fim is None
+
+
+async def test_create_diaria_valor_um_dia_depois_do_inicio_vigente_400(
+    client, session, token_sistema
+):
+    """Começar no dia seguinte ao início da vigência aberta deixaria a
+    anterior com `data_fim == data_inicio` (viola a restrição da tabela):
+    é 400, não 500."""
+    aberta = await session.scalar(
+        select(DiariaValor).where(
+            DiariaValor.grupo_pg == 4,
+            DiariaValor.grupo_cid == 3,
+            DiariaValor.data_fim.is_(None),
+        )
+    )
+    assert aberta is not None
+    inicio = aberta.data_inicio
+
+    response = await client.post(
+        '/admin/diarias/valores/',
+        headers={'Authorization': f'Bearer {token_sistema}'},
+        json={
+            'grupo_pg': 4,
+            'grupo_cid': 3,
+            'valor': 310,
+            'data_inicio': (inicio + timedelta(days=1)).isoformat(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert 'começa antes do valor vigente' in response.json()['message']

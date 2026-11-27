@@ -1,143 +1,215 @@
 """Leitura do cache de custos para o frontend.
 
-`custo_missao` lê o JSONB materializado por `calculo.calcular_custos_frag_mis`
-e monta a estrutura consumida pelas telas. Não recalcula nada: quando a
-chave pg+sit pedida não existe (cache desatualizado), retorna zerado,
-registra em log e sinaliza `custo_inconsistente` — em vez de produzir
-dinheiro errado silenciosamente. A chave canônica é a mesma da escrita
-(`integridade.chave_pg_sit`), garantindo que ambas concordem.
+`custo_missao` e `totais_combinacao` leem o `CacheMissaoV2` já avaliado por
+`integridade.avaliar_cache` e montam a estrutura consumida pelas telas. Não
+recalculam nada: combinação sem cache utilizável (`estrutura_invalida`)
+retorna zerada, registra em log e sinaliza `custo_inconsistente` em vez de
+produzir dinheiro errado silenciosamente. Qualquer situação diferente de
+`ok` (inclusive `formula_anterior`) liga o aviso; nos demais casos os
+valores gravados continuam visíveis.
 """
 
 import logging
+from decimal import Decimal
 
-from fcontrol_api.services.custos.integridade import chave_pg_sit
+from fcontrol_api.services.custos.calculo import GRUPO_CIDADE_PADRAO
+from fcontrol_api.services.custos.formato import (
+    CacheMissaoV2,
+    LinhaV2,
+    TotalCombinacaoV2,
+    chave_combinacao,
+)
+from fcontrol_api.services.custos.integridade import (
+    AvaliacaoCusto,
+    SituacaoCusto,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def custo_totais(
-    p_g: str,
+def vals_de_linhas(linhas: list[LinhaV2]) -> list[dict[str, float]]:
+    """Agrega as linhas de um pernoite em `[{'valor', 'qtd'}]` para a tela.
+
+    Diária e meia diária agrupam pela base e somam o fator em `qtd`;
+    gratificação agrupa pelo valor e soma 1; o acréscimo do pernoite não
+    entra. A ordem é a da primeira ocorrência.
+    """
+    grupos: dict[tuple[str, Decimal], Decimal] = {}
+    for linha in linhas:
+        if linha.tipo == 'acrescimo_pernoite':
+            continue
+        if linha.tipo == 'gratificacao':
+            chave, qtd = ('gratificacao', linha.valor), Decimal(1)
+        else:
+            chave, qtd = ('diaria', linha.base), linha.fator
+        grupos[chave] = grupos.get(chave, Decimal(0)) + qtd
+    return [
+        {'valor': float(valor), 'qtd': float(qtd)}
+        for (_, valor), qtd in grupos.items()
+    ]
+
+
+def dias_universais(
+    cache: CacheMissaoV2,
+) -> tuple[int, Decimal, dict[str, tuple[int, Decimal]]]:
+    """Dias e diárias da missão independentes do militar, para o simulador.
+
+    Por pernoite vale o primeiro bloco que não é gratificação, em ordem de
+    chave (`dias`, `diarias`); se todas as combinações forem `g`, os `dias`
+    do bloco `g` e diárias 0. O total é a soma dos pernoites.
+    """
+    por_pernoite: dict[str, tuple[int, Decimal]] = {}
+    for pid, pernoite in cache.pernoites.items():
+        chaves = sorted(pernoite.combinacoes)
+        nao_g = [c for c in chaves if not c.endswith('|g')]
+        if nao_g:
+            bloco = pernoite.combinacoes[nao_g[0]]
+            por_pernoite[pid] = (bloco.dias, bloco.diarias)
+        elif chaves:
+            por_pernoite[pid] = (
+                pernoite.combinacoes[chaves[0]].dias,
+                Decimal(0),
+            )
+        else:
+            por_pernoite[pid] = (0, Decimal(0))
+    total_dias = sum(dias for dias, _ in por_pernoite.values())
+    total_diarias = sum((d for _, d in por_pernoite.values()), Decimal(0))
+    return total_dias, total_diarias, por_pernoite
+
+
+def _situacao_da_combinacao(
+    avaliacao: AvaliacaoCusto, chave: str
+) -> SituacaoCusto:
+    if avaliacao.cache is not None and chave not in avaliacao.cache.totais:
+        return 'estrutura_invalida'
+    return avaliacao.por_combinacao.get(chave, avaliacao.situacao)
+
+
+def total_combinacao(
+    avaliacao: AvaliacaoCusto,
+    p_g,
     sit: str,
-    custos_jsonb: dict | None,
     *,
-    tem_pernoites: bool,
     missao_id=None,
     n_doc=None,
-) -> dict:
-    """Totais de uma missão para um pg+sit, direto do JSONB.
+) -> tuple[TotalCombinacaoV2 | None, SituacaoCusto]:
+    """Total gravado da combinação, em `Decimal`, e a situação dela.
 
-    Parte pura de `custo_missao` — não depende de `pernoites`, `users`
-    nem de mais nada da missão além do próprio cache. Existe separada
-    porque quem só precisa dos agregados (o cache do comissionamento) não
-    tem por que carregar e serializar a missão inteira para descartá-la
-    em seguida.
-
-    `qtd_ac` aqui conta só o acréscimo da missão; o dos pernoites é somado
-    por `custo_missao`, que é quem os tem em mãos.
+    Devolve `None` quando não há cache utilizável (`estrutura_invalida`),
+    com o aviso em log. Quem agrega dinheiro (o cache do comissionamento)
+    lê daqui, sem passar por `float`; `totais_combinacao` converte para a
+    tela.
     """
-    chave = chave_pg_sit(p_g, sit)
-    zerado = {'dias': 0, 'diarias': 0, 'valor_total': 0, 'qtd_ac': 0}
+    chave = chave_combinacao(p_g, sit)
+    situacao = _situacao_da_combinacao(avaliacao, chave)
+    cache = avaliacao.cache
 
-    # Cache vazio. É esperado em missão sem custo, mas suspeito quando há
-    # pernoites (indica recálculo pendente) — nesse caso, sinaliza.
-    if not custos_jsonb or not isinstance(custos_jsonb, dict):
-        if tem_pernoites:
-            logger.warning(
-                'Custos ausentes na missão id=%s n_doc=%s: cache vazio '
-                'com pernoites presentes (recálculo pendente). '
-                'Valores retornados como zero.',
-                missao_id,
-                n_doc,
-            )
-            return {**zerado, 'custo_inconsistente': True}
-        return {**zerado, 'custo_inconsistente': False}
-
-    # Grat. representação não recebe acréscimo de deslocamento (ver
-    # `calculo.calcular_custos_frag_mis`): o valor existe na missão, mas
-    # não se aplica a este militar, então nem entra na contagem.
-    acrec_desloc = (
-        0 if sit == 'g' else custos_jsonb.get('acrec_desloc_missao', 0)
-    )
-    totais_pg_sit = custos_jsonb.get('totais_pg_sit', {})
-
-    inconsistente = chave not in totais_pg_sit
-    if inconsistente:
+    if situacao == 'estrutura_invalida':
         logger.warning(
             'Custo inconsistente na missão id=%s n_doc=%s: combinação %s '
-            'ausente no cache (disponíveis: %s). '
-            'valor_total retornado como zero.',
+            'ausente ou inválida no cache (disponíveis: %s). '
+            'Valores retornados como zero.',
             missao_id,
             n_doc,
             chave,
-            list(totais_pg_sit.keys()),
+            list(cache.totais) if cache else [],
         )
+        return None, situacao
+    if cache is None:
+        return None, situacao
+    return cache.totais[chave], situacao
+
+
+def totais_combinacao(
+    avaliacao: AvaliacaoCusto,
+    p_g,
+    sit: str,
+    *,
+    missao_id=None,
+    n_doc=None,
+) -> dict:
+    """Totais de uma missão para um pg+sit, direto do cache avaliado.
+
+    Parte pura de `custo_missao`: não depende de `pernoites`, `users` nem
+    de mais nada da missão. Existe separada porque quem só precisa dos
+    agregados (o cache do comissionamento) não tem por que carregar e
+    serializar a missão inteira.
+
+    `qtd_ac_missao` conta só o acréscimo da missão (0 ou 1); o dos
+    pernoites é somado por `custo_missao`, que os tem em mãos.
+    `custo_inconsistente` vale quando a situação da combinação não é `ok`.
+    """
+    total, situacao = total_combinacao(
+        avaliacao, p_g, sit, missao_id=missao_id, n_doc=n_doc
+    )
+
+    if total is None:
+        dias, diarias, valor, acrescimo = 0, 0.0, 0.0, False
+    else:
+        dias, diarias = total.dias, float(total.diarias)
+        valor = float(total.total)
+        # Gratificação não recebe o acréscimo da missão: mesmo que o
+        # legado o tenha pago, ele não entra na contagem.
+        acrescimo = total.acrescimo_missao > 0 and sit != 'g'
 
     return {
-        'dias': custos_jsonb.get('total_dias', 0),
-        'diarias': custos_jsonb.get('total_diarias', 0),
-        'valor_total': totais_pg_sit.get(chave, {}).get('total_valor', 0),
-        'qtd_ac': 1 if acrec_desloc > 0 else 0,
-        'custo_inconsistente': inconsistente,
+        'dias': dias,
+        'diarias': diarias,
+        'valor_total': valor,
+        'qtd_ac_missao': 1 if acrescimo else 0,
+        'custo_inconsistente': situacao != 'ok',
+        'situacao_custo': situacao,
     }
 
 
-def custo_missao(p_g: str, sit: str, mis: dict) -> dict:
-    """
-    Lê custos do JSONB pré-calculado e monta estrutura para o frontend.
+def custo_missao(p_g, sit: str, mis: dict, avaliacao: AvaliacaoCusto) -> dict:
+    """Preenche `mis` com os custos de um pg+sit lidos do cache avaliado.
 
-    O campo `custos` é um cache materializado na escrita. Quando a chave
-    pg+sit pedida não está presente (cache desatualizado em relação aos
-    militares/pernoites da missão), os valores retornam zerados — mas o
-    fato é registrado em log e sinalizado via `custo_inconsistente`, em
-    vez de produzir dinheiro errado silenciosamente.
+    Totais da missão (`dias`, `diarias`, `valor_total`, `qtd_ac`,
+    `custo_inconsistente`, `situacao_custo`) e, em cada pernoite, `gp_cid`
+    e `custo` (`subtotal`, `ac_desloc`, `vals`, `dias`). Combinação sem
+    cache utilizável zera tudo; pernoite ausente do cache usa os padrões.
+    Cache legado (sem linhas por dia) traz `vals` vazio e o subtotal.
     """
-    chave = chave_pg_sit(p_g, sit)
-    custos_jsonb = mis.get('custos', {})
-
-    totais = custo_totais(
+    chave = chave_combinacao(p_g, sit)
+    totais = totais_combinacao(
+        avaliacao,
         p_g,
         sit,
-        custos_jsonb,
-        tem_pernoites=bool(mis.get('pernoites')),
         missao_id=mis.get('id'),
         n_doc=mis.get('n_doc'),
     )
-    if totais.pop('custo_inconsistente'):
-        mis['custo_inconsistente'] = True
-    mis.update(totais)
+    qtd_ac = totais.pop('qtd_ac_missao')
+    zerada = totais['situacao_custo'] == 'estrutura_invalida'
+    cache = avaliacao.cache
 
-    if not custos_jsonb or not isinstance(custos_jsonb, dict):
-        return mis
-
-    # Popular custos de cada pernoite
     for pnt in mis.get('pernoites', []):
-        pernoite_key = f'pernoite_{pnt["id"]}'
-        pernoite_custos = custos_jsonb.get(pernoite_key, {})
-
-        # Grupo da cidade
-        pnt['gp_cid'] = pernoite_custos.get('grupo_cid', 3)
-
-        # Custos específicos para este pg+sit
-        pg_sit_custos = pernoite_custos.get(chave, {})
-
+        pernoite = cache.pernoites.get(str(pnt['id'])) if cache else None
+        bloco = None
+        if pernoite is not None and not zerada:
+            bloco = pernoite.combinacoes.get(chave)
+        pnt['gp_cid'] = pernoite.grupo_cid if pernoite else GRUPO_CIDADE_PADRAO
+        if bloco is None:
+            pnt['custo'] = {
+                'subtotal': 0,
+                'ac_desloc': 0,
+                'vals': [],
+                'dias': 0,
+            }
+            continue
         # O acréscimo do pernoite é gravado por pernoite, não por
-        # militar: para grat. representação ele não entra no subtotal
-        # (ver `calculo._custo_pernoite`), então também não é exibido
-        # nem contado aqui.
-        ac_desloc_pnt = (
-            0 if sit == 'g' else pernoite_custos.get('ac_desloc', 0)
-        )
-
-        # Montar estrutura de custo compatível
+        # militar: grat. representação não o recebe (ver
+        # `calculo._combinacao`), então não o exibe nem o conta.
+        ac_desloc = 0.0 if sit == 'g' else float(pernoite.acrescimo)
         pnt['custo'] = {
-            'subtotal': pg_sit_custos.get('subtotal', 0),
-            'ac_desloc': ac_desloc_pnt,
-            'vals': pg_sit_custos.get('vals', []),
-            'dias': pernoite_custos.get('dias', 0),
+            'subtotal': float(bloco.subtotal),
+            'ac_desloc': ac_desloc,
+            'vals': vals_de_linhas(bloco.linhas or []),
+            'dias': bloco.dias,
         }
+        if ac_desloc > 0:
+            qtd_ac += 1
 
-        # Contar acréscimos de deslocamento
-        if ac_desloc_pnt > 0:
-            mis['qtd_ac'] += 1
-
+    mis.update(totais)
+    mis['qtd_ac'] = qtd_ac
     return mis

@@ -41,6 +41,7 @@ from fcontrol_api.schemas.cegep.custos import (
 )
 from fcontrol_api.services.custos.cache_ref import carregar_caches_custo
 from fcontrol_api.services.custos.calculo import calcular_custos_frag_mis
+from fcontrol_api.services.custos.integridade import avaliar_cache
 from fcontrol_api.services.custos.leitura import custo_missao
 from tests.api.fatbird.conftest import ORG, auth
 from tests.factories import FragMisFactory, PernoiteFragFactory
@@ -139,25 +140,32 @@ async def test_total_dias_e_valor_batem_com_a_leitura_do_cache(
         grupos_pg,
         grupos_cidade,
     ) = await carregar_caches_custo(session)
+    pernoite = CustoPernoiteInput(
+        id=1,
+        data_ini=DATA_INI,
+        data_fim=DATA_FIM,
+        meia_diaria=False,
+        acrec_desloc=False,
+        cidade_codigo=CIDADE_RECIFE,
+    )
     custos = calcular_custos_frag_mis(
         CustoFragMisInput(acrec_desloc=False),
         [CustoUserFragInput(p_g=PG, sit='c')],
-        [
-            CustoPernoiteInput(
-                id=1,
-                data_ini=DATA_INI,
-                data_fim=DATA_FIM,
-                meia_diaria=False,
-                acrec_desloc=False,
-                cidade_codigo=CIDADE_RECIFE,
-            )
-        ],
+        [pernoite],
         grupos_pg,
         grupos_cidade,
         valores_cache,
         soldos_cache,
+        origem='edicao',
     )
-    mis = custo_missao(PG.value, 'c', {'custos': custos, 'pernoites': []})
+    avaliacao = avaliar_cache(
+        custos,
+        CustoFragMisInput(acrec_desloc=False),
+        [CustoUserFragInput(p_g=PG, sit='c')],
+        [pernoite],
+        congelada=False,
+    )
+    mis = custo_missao(PG.value, 'c', {'pernoites': []}, avaliacao)
 
     assert data['total_dias'] == mis['dias']
     assert data['total_diarias'] == mis['diarias']
@@ -358,3 +366,78 @@ async def test_ranking_conta_so_pernoites_da_org_ativa(
     sp = achar(da_outra.json()['data'], CIDADE_SP)
     assert sp['usos'] == 0
     assert sp['mais_usada'] is False
+
+
+# ── Resultado no cache v2: números fixos de um cenário conhecido ───
+
+
+async def test_cenario_conhecido_diaria_com_acrescimo(client, trip_token):
+    """1T em Recife, 4 diárias de R$ 380,00 e o R$ 95 global uma vez."""
+    resp = await client.post(
+        ROTA,
+        json=payload_simples(acrec_desloc=True),
+        headers=auth(trip_token),
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    data = resp.json()['data']
+    assert data['total_geral'] == 1615.0
+    assert data['total_dias'] == 4
+    assert data['total_diarias'] == 4.0
+    assert data['acrec_desloc_missao'] == 95
+    assert 'valores_zerados' not in data
+    assert data['combinacoes'] == [
+        {
+            'p_g': '1t',
+            'sit': 'c',
+            'qtd': 1,
+            'valor_unitario': 1615.0,
+            'subtotal': 1615.0,
+        }
+    ]
+    (pernoite,) = data['pernoites']
+    assert pernoite['grupo_cid'] == 2
+    assert pernoite['dias'] == 4
+    assert pernoite['ac_desloc'] == 0.0
+    (comb,) = pernoite['combinacoes']
+    assert comb['vals'] == [{'valor': 380.0, 'qtd': 4.0}]
+    assert comb['subtotal'] == 1520.0
+
+
+async def test_cenario_conhecido_gratificacao(client, trip_token):
+    """Grat. representação: 5 x 2% do soldo, sem diárias nem acréscimo."""
+    resp = await client.post(
+        ROTA,
+        json=payload_simples(sit='g', acrec_desloc=True),
+        headers=auth(trip_token),
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    data = resp.json()['data']
+    assert data['total_geral'] == 900.4
+    assert data['total_dias'] == 5
+    assert data['total_diarias'] == 0.0
+    assert data['acrec_desloc_missao'] == 95
+    (comb,) = data['pernoites'][0]['combinacoes']
+    assert comb['vals'] == [{'valor': 180.08, 'qtd': 5.0}]
+    assert comb['subtotal'] == 900.4
+
+
+async def test_periodo_sem_vigencia_e_recusado_com_a_mensagem(
+    client, trip_token
+):
+    """Sem diária vigente na data, a rota recusa em vez de zerar."""
+    resp = await client.post(
+        ROTA,
+        json=payload_simples(
+            data_ini=date(2020, 1, 1), data_fim=date(2020, 1, 3)
+        ),
+        headers=auth(trip_token),
+    )
+
+    assert resp.status_code == HTTPStatus.BAD_REQUEST
+    assert resp.json()['message'] == (
+        'Não há valores vigentes para simular:\n'
+        '- Não há diária vigente para 1T (grupo 3) em RECIFE-PE '
+        '(grupo de cidade 2) em 01/01/2020 a 02/01/2020'
+    )

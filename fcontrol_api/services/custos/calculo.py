@@ -1,138 +1,141 @@
-"""Cálculo puro dos custos de uma missão (materialização do cache JSONB).
+"""Cálculo puro dos custos de uma missão (cache v2, JSONB).
 
 Funções sem I/O: recebem os inputs validados (schemas) e os caches de
-referência já carregados, e produzem o dict `custos` que é gravado em
-`FragMis.custos`. O formato desse JSONB está documentado em
-`calcular_custos_frag_mis`. A chave canônica pg+sit e o hash de
-integridade vêm de `integridade` — fonte única compartilhada com a
-leitura (`leitura.custo_missao`).
+referência já carregados, e devolvem o dump do `CacheMissaoV2` que é
+gravado em `FragMis.custos`. O formato (linhas por dia, referências
+usadas, totais e `_meta`) está em `formato`; o hash dos inputs vem de
+`entrada`. Sem valor vigente o cálculo não grava nada: levanta
+`ReferenciasAusentes` com todas as faltas (design D5/D6).
 """
 
-from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import UTC, date, datetime
+from decimal import Decimal
 
-from fcontrol_api.models.cegep.diarias import DiariaValor
-from fcontrol_api.models.shared.posto_grad import Soldo
 from fcontrol_api.schemas.cegep.custos import (
     CustoFragMisInput,
     CustoPernoiteInput,
     CustoUserFragInput,
 )
-from fcontrol_api.services.custos.integridade import (
-    chave_pg_sit,
-    gerar_hash_custos,
+from fcontrol_api.services.custos.entrada import gerar_hash_custos
+from fcontrol_api.services.custos.formato import (
+    FATORES,
+    CacheMissaoV2,
+    CombinacaoPernoiteV2,
+    LinhaV2,
+    MetaV2,
+    Origem,
+    PernoiteV2,
+    RefV2,
+    TotalCombinacaoV2,
+    chave_combinacao,
+    q,
+)
+from fcontrol_api.services.custos.referencias import (
+    FaltaReferencia,
+    ReferenciasAusentes,
+    resolver_referencia,
 )
 from fcontrol_api.utils.datas import listar_datas_entre
 
-# Toda a aritmética monetária ocorre em Decimal; a conversão para float
-# acontece só no limite de escrita do JSONB (ver calcular_custos_frag_mis).
-CENTAVO = Decimal('0.01')
+VERSAO_FORMULA = 2
+ACRESCIMO = Decimal('95.00')
+GRUPO_CIDADE_PADRAO = 3
 
 
-def _q(valor: Decimal) -> Decimal:
-    """Quantiza um valor monetário a centavos (ROUND_HALF_UP, padrão BRL)."""
-    return valor.quantize(CENTAVO, rounding=ROUND_HALF_UP)
+def _linha(
+    tipo: str, base: Decimal, data: date | None = None, ref=None
+) -> LinhaV2:
+    fator = FATORES[tipo]
+    return LinhaV2(
+        data=data,
+        tipo=tipo,
+        base=base,
+        fator=fator,
+        valor=q(base * fator),
+        ref=None if ref is None else RefV2(**ref),
+    )
 
 
-def _buscar_valor_por_dia(
-    grupo_pg: int, grupo_cidade: int, data: date, cache: dict
-) -> Decimal:
-    lista: list[DiariaValor] = cache.get((grupo_pg, grupo_cidade), [])
+def _combinacao(
+    p_g: str,
+    sit: str,
+    pnt: CustoPernoiteInput,
+    datas_gratificacao: list[date],
+    grupo_pg: int | None,
+    grupo_cid: int,
+    valores_cache: dict,
+    soldos_cache: dict,
+    faltas: list[FaltaReferencia],
+) -> CombinacaoPernoiteV2 | None:
+    """Linhas de um pernoite para um (p_g, sit); None se faltou referência
+    (as faltas vão para `faltas` e o cálculo segue coletando)."""
+    linhas: list[LinhaV2] = []
+    falhou = False
 
-    for item in lista:
-        if item.data_inicio <= data and (
-            item.data_fim is None or data <= item.data_fim
-        ):
-            return item.valor
-    return Decimal('0')
-
-
-def _buscar_soldo_por_dia(pg: str, data: date, cache: dict) -> Decimal:
-    lista: list[Soldo] = cache.get(pg, [])
-
-    for item in lista:
-        if item.data_inicio <= data and (
-            item.data_fim is None or data <= item.data_fim
-        ):
-            return item.valor
-    return Decimal('0')
-
-
-def _custo_pernoite(
-    pg,
-    sit,
-    ini,
-    fim,
-    gp_pg,
-    gp_cid,
-    meia_diaria,
-    ac_desloc,
-    soldos_cache,
-    vals_cache,
-    dias_gratificacao: list[date] | None = None,
-):
-    custo = {
-        'subtotal': Decimal('0'),
-        'ac_desloc': 0,
-        'vals': [],
-        'dias': 0,
-    }
-    val_ag: dict = {}
-
-    dias_validos = listar_datas_entre(ini, fim)
-
-    # Para gratificação, processa as datas únicas atribuídas a este pernoite
-    # (2% do soldo por dia).
-    # Para diárias normais, processa todos exceto o último (tratado separado)
     if sit == 'g':
-        dias_custo = (
-            dias_validos if dias_gratificacao is None else dias_gratificacao
-        )
-        for dia in dias_custo:
-            soldo_dia = _buscar_soldo_por_dia(pg, dia, soldos_cache)
-            valor_dia = _q(soldo_dia * Decimal('0.02'))
-
-            key = valor_dia
-            if key not in val_ag:
-                val_ag[key] = {'valor': valor_dia, 'qtd': 0}
-
-            val_ag[key]['qtd'] += 1
-            custo['subtotal'] += valor_dia
-            custo['dias'] += 1
-    else:
-        # Diárias normais: processa todos exceto último
-        for dia in dias_validos[:-1]:
-            valor_dia = _buscar_valor_por_dia(gp_pg, gp_cid, dia, vals_cache)
-
-            key = valor_dia
-            if key not in val_ag:
-                val_ag[key] = {'valor': valor_dia, 'qtd': 0}
-
-            val_ag[key]['qtd'] += 1
-            custo['subtotal'] += valor_dia
-            custo['dias'] += 1
-
-        # Último dia: meia-diária opcional + acréscimo deslocamento
-        ult_dia = dias_validos[-1]
-        if meia_diaria:
-            valor_ultimo = _buscar_valor_por_dia(
-                gp_pg, gp_cid, ult_dia, vals_cache
+        for dia in datas_gratificacao:
+            ref = resolver_referencia(dia, soldos_cache.get(p_g, []))
+            if ref is None:
+                faltas.append(FaltaReferencia(p_g, sit, 'soldo', dia))
+                falhou = True
+                continue
+            linhas.append(
+                _linha(
+                    'gratificacao',
+                    ref.valor,
+                    dia,
+                    {'tabela': 'soldo', 'id': ref.id},
+                )
             )
-            key_last = valor_ultimo
-            if key_last not in val_ag:
-                val_ag[key_last] = {'valor': valor_ultimo, 'qtd': 0}
+    else:
+        datas = listar_datas_entre(pnt.data_ini, pnt.data_fim)
+        remuneradas = [(dia, 'diaria') for dia in datas[:-1]]
+        if pnt.meia_diaria and datas:
+            remuneradas.append((datas[-1], 'meia_diaria'))
+        lista = valores_cache.get((grupo_pg, grupo_cid), [])
+        for dia, tipo in remuneradas:
+            ref = None if grupo_pg is None else resolver_referencia(dia, lista)
+            if ref is None:
+                faltas.append(
+                    FaltaReferencia(
+                        p_g,
+                        sit,
+                        'diaria',
+                        dia,
+                        pnt.cidade_codigo,
+                        grupo_pg,
+                        grupo_cid,
+                    )
+                )
+                falhou = True
+                continue
+            linhas.append(
+                _linha(
+                    tipo,
+                    ref.valor,
+                    dia,
+                    {'tabela': 'diaria', 'id': ref.id},
+                )
+            )
+        if pnt.acrec_desloc:
+            linhas.append(_linha('acrescimo_pernoite', ACRESCIMO))
 
-            custo['subtotal'] += _q(valor_ultimo * Decimal('0.5'))
-            val_ag[key_last]['qtd'] += 0.5
-            custo['dias'] += 1
-
-        if ac_desloc:
-            custo['ac_desloc'] = 95
-            custo['subtotal'] += Decimal('95')
-
-    custo['vals'] = list(val_ag.values())
-
-    return custo
+    if falhou:
+        return None
+    return CombinacaoPernoiteV2(
+        grupo_pg=grupo_pg,
+        linhas=linhas,
+        subtotal=sum((linha.valor for linha in linhas), Decimal(0)),
+        dias=len({linha.data for linha in linhas if linha.data}),
+        diarias=sum(
+            (
+                linha.fator
+                for linha in linhas
+                if linha.tipo in {'diaria', 'meia_diaria'}
+            ),
+            Decimal(0),
+        ),
+    )
 
 
 def calcular_custos_frag_mis(
@@ -141,174 +144,102 @@ def calcular_custos_frag_mis(
     pernoites: list[CustoPernoiteInput],
     grupos_pg: dict[str, int],
     grupos_cidade: dict[int, int],
-    valores_cache: dict[tuple[int, int], list[DiariaValor]],
-    soldos_cache: dict[str, list[Soldo]],
+    valores_cache: dict,
+    soldos_cache: dict,
+    *,
+    origem: Origem,
+    agora: datetime | None = None,
 ) -> dict:
-    """
-    Calcula e retorna custos pré-processados para FragMis em formato JSONB.
+    """Calcula o cache v2 de custos de uma missão (dump do `CacheMissaoV2`).
 
-    Estrutura retornada:
-    {
-      "pernoite_<id>": {
-        "grupo_cid": int,
-        "dias": int,
-        "ac_desloc": int,
-        "pg_<p_g>_sit_<sit>": {
-          "grupo_pg": int,
-          "vals": [{"valor": float, "qtd": float}],
-          "subtotal": float
-        }
-      },
-      "totais_pg_sit": {
-        "pg_<p_g>_sit_<sit>": {
-          "total_valor": float
-        }
-      },
-      "total_dias": int,
-      "total_diarias": float,
-      "acrec_desloc_missao": int,
-      "_input_hash": str
-    }
+    Estrutura (ver `formato.CacheMissaoV2`):
+    `_meta` (versão da fórmula, hash dos inputs, instante e origem),
+    `pernoites[<id>]` (cidade, grupo, datas e, por combinação `p_g|sit`,
+    as linhas por dia com a referência usada) e `totais[<p_g|sit>]`.
 
     Args:
-        frag_mis: Dados da missão (validados com Pydantic)
-        users_frag: Lista de usuários na missão com p_g e sit (validados)
-        pernoites: Lista de pernoites com dados necessários (validados)
-        grupos_pg: Cache de mapeamento pg_short -> grupo_pg (número)
-        grupos_cidade: Cache de mapeamento cidade_id -> grupo_cidade (número)
-        valores_cache: Cache de valores de diárias por (grupo_pg, grupo_cid)
-        soldos_cache: Cache de soldos por pg_short
+        frag_mis: dados da missão (validados com Pydantic)
+        users_frag: militares da missão com p_g e sit (validados)
+        pernoites: pernoites da missão (validados)
+        grupos_pg: pg_short -> grupo_pg
+        grupos_cidade: código da cidade -> grupo da cidade (padrão 3)
+        valores_cache: diárias por (grupo_pg, grupo_cid)
+        soldos_cache: soldos por pg_short
+        origem: motivo do cálculo (grava-se em `_meta.origem`)
+        agora: instante do cálculo (padrão: agora, UTC)
 
-    Returns:
-        dict: Estrutura JSONB com custos calculados e validados
+    Raises:
+        ReferenciasAusentes: algum dia remunerado sem diária/soldo vigente,
+            com todas as faltas de todos os pernoites e combinações.
     """
-    custos_jsonb = {}
-    totais_pg_sit = {}
-    total_dias_missao = 0
-    total_diarias_missao = 0
+    combinacoes = sorted({(uf.p_g.value, uf.sit) for uf in users_frag})
+    chaves = [chave_combinacao(p_g, sit) for p_g, sit in combinacoes]
 
-    # Uma data compartilhada por dois pernoites gera gratificação uma vez.
-    # Atribuímos cada data ao primeiro pernoite em ordem cronológica para
-    # manter os subtotais por pernoite determinísticos.
-    dias_gratificacao_por_pernoite = {}
-    datas_gratificacao_processadas = set()
-    for pnt in sorted(
-        pernoites,
-        key=lambda item: (item.data_ini, item.data_fim, item.id),
-    ):
-        datas_pernoite = set(listar_datas_entre(pnt.data_ini, pnt.data_fim))
-        dias_gratificacao_por_pernoite[pnt.id] = sorted(
-            datas_pernoite - datas_gratificacao_processadas
-        )
-        datas_gratificacao_processadas.update(datas_pernoite)
+    faltas: list[FaltaReferencia] = []
+    pernoites_v2: dict[str, PernoiteV2] = {}
+    # A gratificação remunera datas inclusivas. Na troca de cidade o dia
+    # compartilhado pertence ao primeiro trecho cronológico, uma única vez.
+    datas_pagas: set[date] = set()
+    for pnt in sorted(pernoites, key=lambda p: (p.data_ini, p.data_fim, p.id)):
+        datas_pnt = listar_datas_entre(pnt.data_ini, pnt.data_fim)
+        datas_gratificacao = [d for d in datas_pnt if d not in datas_pagas]
+        datas_pagas.update(datas_pnt)
+        grupo_cid = grupos_cidade.get(pnt.cidade_codigo, GRUPO_CIDADE_PADRAO)
 
-    # 1. Extrair combinações únicas de (p_g, sit)
-    combinacoes_pg_sit = {(uf.p_g, uf.sit) for uf in users_frag}
-
-    # 2. Para cada pernoite, calcular custos
-    for pnt in pernoites:
-        pernoite_id = pnt.id
-        pernoite_key = f'pernoite_{pernoite_id}'
-
-        # Determinar grupo_cidade (acesso direto ao atributo validado)
-        cidade_codigo = pnt.cidade_codigo
-        grupo_cidade = grupos_cidade.get(cidade_codigo, 3)
-
-        # Inicializar estrutura do pernoite (dias será preenchido após loop)
-        custos_jsonb[pernoite_key] = {
-            'grupo_cid': grupo_cidade,
-            'dias': 0,
-            'ac_desloc': 95 if pnt.acrec_desloc else 0,
-        }
-
-        # 3. Para cada combinação (p_g, sit), calcular custo
-        dias_pernoite = 0
-        diarias_pernoite = 0
-        dias_gratificacao_pernoite = 0
-
-        for p_g, sit in combinacoes_pg_sit:
-            pg_sit_key = chave_pg_sit(p_g, sit)
-            grupo_pg = grupos_pg.get(p_g.value)
-
-            # Calcular custo do pernoite para este pg+sit
-            custo = _custo_pernoite(
-                p_g.value,
+        blocos = {}
+        for (p_g, sit), chave in zip(combinacoes, chaves, strict=True):
+            blocos[chave] = _combinacao(
+                p_g,
                 sit,
-                pnt.data_ini,
-                pnt.data_fim,
-                grupo_pg,
-                grupo_cidade,
-                pnt.meia_diaria,
-                pnt.acrec_desloc,
-                soldos_cache,
+                pnt,
+                datas_gratificacao,
+                grupos_pg.get(p_g),
+                grupo_cid,
                 valores_cache,
-                dias_gratificacao_por_pernoite[pernoite_id],
+                soldos_cache,
+                faltas,
             )
+        if faltas:
+            continue
+        pernoites_v2[str(pnt.id)] = PernoiteV2(
+            cidade=pnt.cidade_codigo,
+            grupo_cid=grupo_cid,
+            grupo_cid_padrao=pnt.cidade_codigo not in grupos_cidade,
+            data_ini=pnt.data_ini,
+            data_fim=pnt.data_fim,
+            meia_diaria=pnt.meia_diaria,
+            acrescimo=ACRESCIMO if pnt.acrec_desloc else Decimal(0),
+            combinacoes=blocos,
+        )
 
-            # Armazenar custo no pernoite (float só no limite do JSONB;
-            # os valores já estão quantizados a centavos)
-            custos_jsonb[pernoite_key][pg_sit_key] = {
-                'grupo_pg': grupo_pg,
-                'vals': [
-                    {'valor': float(v['valor']), 'qtd': v['qtd']}
-                    for v in custo['vals']
-                ],
-                'subtotal': float(custo['subtotal']),
-            }
+    if faltas:
+        raise ReferenciasAusentes(faltas)
 
-            # Acumular totais por pg+sit (em Decimal até o passo final)
-            if pg_sit_key not in totais_pg_sit:
-                totais_pg_sit[pg_sit_key] = {'total_valor': Decimal('0')}
+    # Missão sem pernoites não tem acréscimo (como na v1); gratificação
+    # (2% do soldo, sem diária) também não recebe o acréscimo da missão.
+    totais: dict[str, TotalCombinacaoV2] = {}
+    for (_, sit), chave in zip(combinacoes, chaves, strict=True):
+        blocos = [p.combinacoes[chave] for p in pernoites_v2.values()]
+        acrescimo = (
+            ACRESCIMO
+            if frag_mis.acrec_desloc and sit != 'g' and pernoites_v2
+            else Decimal(0)
+        )
+        totais[chave] = TotalCombinacaoV2(
+            total=sum((b.subtotal for b in blocos), Decimal(0)) + acrescimo,
+            dias=sum(b.dias for b in blocos),
+            diarias=sum((b.diarias for b in blocos), Decimal(0)),
+            acrescimo_missao=acrescimo,
+        )
 
-            totais_pg_sit[pg_sit_key]['total_valor'] += custo['subtotal']
-
-            # Capturar dias/diárias do primeiro usuário não-gratificação
-            if sit != 'g' and dias_pernoite == 0:
-                dias_pernoite = custo['dias']
-                for val in custo['vals']:
-                    diarias_pernoite += val['qtd']
-            elif sit == 'g' and dias_gratificacao_pernoite == 0:
-                dias_gratificacao_pernoite = custo['dias']
-
-        # Se todos forem gratificação, usar dias do primeiro
-        if dias_pernoite == 0 and combinacoes_pg_sit:
-            dias_pernoite = dias_gratificacao_pernoite
-
-        # Atualizar dias no pernoite
-        custos_jsonb[pernoite_key]['dias'] = dias_pernoite
-
-        # 4. Acumular totais gerais da missão
-        total_dias_missao += dias_pernoite
-        total_diarias_missao += diarias_pernoite
-
-    # 5. Somar acréscimo de deslocamento da missão aos totais.
-    #    Gratificação de representação (2% do soldo, SEM diária) não
-    #    recebe acréscimo de deslocamento — é a mesma regra que
-    #    `_custo_pernoite` já aplica ao acréscimo por pernoite. O valor
-    #    segue gravado em `acrec_desloc_missao` porque é propriedade da
-    #    missão, não do militar; quem lê decide a quem ele se aplica.
-    acrec_desloc_missao = 95 if frag_mis.acrec_desloc else 0
-    if acrec_desloc_missao:
-        for p_g, sit in combinacoes_pg_sit:
-            if sit == 'g':
-                continue
-            chave = chave_pg_sit(p_g, sit)
-            if chave in totais_pg_sit:
-                totais_pg_sit[chave]['total_valor'] += acrec_desloc_missao
-
-    # 6. Adicionar totais ao JSONB (float só aqui, no limite de escrita)
-    custos_jsonb['totais_pg_sit'] = {
-        chave: {'total_valor': float(t['total_valor'])}
-        for chave, t in totais_pg_sit.items()
-    }
-    custos_jsonb['total_dias'] = total_dias_missao
-    custos_jsonb['total_diarias'] = total_diarias_missao
-    custos_jsonb['acrec_desloc_missao'] = acrec_desloc_missao
-
-    # 7. Hash de integridade dos inputs locais (detecção de drift na
-    # leitura — ver verificar_integridade_custos)
-    custos_jsonb['_input_hash'] = gerar_hash_custos(
-        frag_mis, users_frag, pernoites
+    cache = CacheMissaoV2(
+        meta=MetaV2(
+            versao_formula=VERSAO_FORMULA,
+            input_hash=gerar_hash_custos(frag_mis, users_frag, pernoites),
+            calculado_em=agora or datetime.now(UTC),
+            origem=origem,
+        ),
+        pernoites=pernoites_v2,
+        totais=totais,
     )
-
-    return custos_jsonb
+    return cache.dump()

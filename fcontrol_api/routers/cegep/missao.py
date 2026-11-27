@@ -10,6 +10,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from fcontrol_api.database import get_session
+from fcontrol_api.models.cegep.comiss import Comissionamento
 from fcontrol_api.models.cegep.missoes import (
     FragEtiqueta,
     FragMis,
@@ -38,16 +39,22 @@ from fcontrol_api.security import (
     permission_checker,
 )
 from fcontrol_api.services.comis import (
-    recalcular_comiss_afetados,
+    bloquear_comissionamentos,
+    localizar_comiss_por_footprints,
+    recalcular_cache_comiss,
     verificar_usrs_comiss,
 )
+from fcontrol_api.services.custos.historico import registrar_historico
 from fcontrol_api.services.logs import log_user_action, missao_snapshot
 from fcontrol_api.services.missao import (
     adicionar_missao,
+    avaliar_missao,
+    bloquear_militares,
+    bloquear_missoes,
+    exigir_missao_descongelada,
     sincronizar_custos_missao,
     validar_regras_missao,
     verificar_conflitos,
-    verificar_integridade_missao,
 )
 from fcontrol_api.utils.responses import paginated_response, success_response
 
@@ -333,11 +340,11 @@ async def get_missao(id: int, session: Session, active_org: ActiveOrg):
 
     missao_detail = MissaoDetail.model_validate(missao)
     missao_detail.logs = logs
-    # Verificação de integridade ao abrir a missão: compara o hash dos
-    # inputs atuais com o gravado no cache de custos (detecta drift).
-    missao_detail.custo_inconsistente = not verificar_integridade_missao(
-        missao
-    )
+    # Avaliação ao abrir a missão: compara o hash dos inputs atuais com o
+    # gravado no cache de custos (detecta drift) e a versão da fórmula.
+    avaliacao = await avaliar_missao(missao, session)
+    missao_detail.custo_inconsistente = avaliacao.situacao != 'ok'
+    missao_detail.situacao_custo = avaliacao.situacao
 
     return success_response(data=missao_detail)
 
@@ -357,16 +364,24 @@ async def create_or_update_missao(
     # antes de tocar no banco — 400 rico em vez de 500 no cálculo de custos.
     validar_regras_missao(payload)
 
+    await bloquear_missoes([payload.id] if payload.id else [], session)
+
     # Capturar snapshot anterior e usuários antigos ANTES de deletar
     usuarios_antigos_comiss: list[tuple[int, date, date]] = []
+    ids_antigos: list[int] = []
     before_snapshot: dict | None = None
+    missao_antiga: FragMis | None = None
     if payload.id:
         missao_antiga = await session.scalar(
             select(FragMis)
             .options(selectinload(FragMis.users))
             .where(FragMis.id == payload.id, FragMis.uae == active_org)
+            .execution_options(populate_existing=True)
         )
         if missao_antiga:
+            # Missão de comissionamento fechado está congelada.
+            await exigir_missao_descongelada(missao_antiga.id, session)
+            ids_antigos = [u.user_id for u in missao_antiga.users]
             before_snapshot = missao_snapshot(
                 missao_antiga,
                 missao_antiga.users,
@@ -382,6 +397,34 @@ async def create_or_update_missao(
                 for u in missao_antiga.users
                 if u.sit == 'c'
             ]
+
+    # Militares (CC-3): serializa gravações que se sobreponham no mesmo
+    # militar, de qualquer organização. Ordem: referências, missões,
+    # militares, comissionamentos.
+    await bloquear_militares(
+        {*ids_antigos, *(u.user_id for u in payload.users)}, session
+    )
+
+    # Comissão antes de qualquer UPDATE/DELETE da missão: fechamento segue
+    # a mesma ordem e pode ler as missões enquanto aguardamos este lock.
+    footprints = [
+        (uid, active_org, afast, regres)
+        for uid, afast, regres in usuarios_antigos_comiss
+    ]
+    footprints.extend(
+        (u.user_id, active_org, payload.afast.date(), payload.regres.date())
+        for u in payload.users
+        if u.sit == 'c'
+    )
+    comiss_ids = await localizar_comiss_por_footprints(footprints, session)
+    await bloquear_comissionamentos(comiss_ids, session)
+    comiss_travados = set(comiss_ids)
+
+    # Um fechamento concorrente pode ter confirmado enquanto esperávamos o
+    # lock: relê o congelamento agora que as comissões estão travadas.
+    # Só para missão da org ativa: id de outra org segue para o 404.
+    if missao_antiga:
+        await exigir_missao_descongelada(missao_antiga.id, session)
 
     missao = await adicionar_missao(payload, session, active_org)
 
@@ -424,6 +467,8 @@ async def create_or_update_missao(
         pernoites,
         session,
         active_org,
+        comiss_travados=comiss_travados,
+        user_id=current_user.id,
         footprints_antigos=tuple(usuarios_antigos_comiss),
     )
 
@@ -461,16 +506,21 @@ async def delete_fragmis(
     current_user: CurrentUser,
     active_org: ActiveOrg,
 ):
+    await bloquear_missoes([id], session)
     db_frag = await session.scalar(
         select(FragMis)
         .options(selectinload(FragMis.users))
         .where(FragMis.id == id, FragMis.uae == active_org)
+        .execution_options(populate_existing=True)
     )
     if not db_frag:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
             detail='Missão não encontrada',
         )
+
+    # Missão de comissionamento fechado está congelada.
+    await exigir_missao_descongelada(id, session)
 
     # Guardar dados antes de deletar para recalcular comissionamentos
     comiss_users = [
@@ -479,10 +529,27 @@ async def delete_fragmis(
         if u.sit == 'c'
     ]
 
+    comiss_ids = await localizar_comiss_por_footprints(
+        [
+            (uid, active_org, afast, regres)
+            for uid, afast, regres in comiss_users
+        ],
+        session,
+    )
+    await bloquear_comissionamentos(comiss_ids, session)
+
+    # Um fechamento concorrente pode ter confirmado enquanto esperávamos o
+    # lock: relê o congelamento agora que as comissões estão travadas.
+    await exigir_missao_descongelada(id, session)
+
     # Snapshot rico para auditoria antes de remover (users/pernoites/
     # etiquetas já vêm carregados via selectinload/lazy='selectin')
     before_snapshot = missao_snapshot(
         db_frag, db_frag.users, db_frag.pernoites, db_frag.etiquetas
+    )
+
+    await registrar_historico(
+        session, id, db_frag.custos, {}, 'edicao', current_user.id
     )
 
     await session.execute(
@@ -505,10 +572,17 @@ async def delete_fragmis(
     )
 
     # Recalcular cache dos comissionamentos afetados após deletar
-    for user_id, afast, regres in comiss_users:
-        await recalcular_comiss_afetados(
-            user_id, afast, regres, session, active_org
+    # Só os abertos: o fechado nunca é tocado (defesa em profundidade).
+    abertos = await session.scalars(
+        select(Comissionamento.id)
+        .where(
+            Comissionamento.id.in_(comiss_ids),
+            Comissionamento.status == 'aberto',
         )
+        .order_by(Comissionamento.id)
+    )
+    for comiss_id in abertos.all():
+        await recalcular_cache_comiss(comiss_id, session)
 
     await session.commit()
 

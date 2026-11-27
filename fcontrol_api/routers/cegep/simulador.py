@@ -32,8 +32,20 @@ from fcontrol_api.security import ActiveOrg, get_current_user
 from fcontrol_api.services.custos import (
     calcular_custos_frag_mis,
     carregar_caches_custo,
+    dias_universais,
+    vals_de_linhas,
 )
-from fcontrol_api.services.custos.integridade import chave_pg_sit
+from fcontrol_api.services.custos.calculo import ACRESCIMO
+from fcontrol_api.services.custos.cobertura import erros_cobertura_pernoites
+from fcontrol_api.services.custos.formato import (
+    CacheMissaoV2,
+    chave_combinacao,
+)
+from fcontrol_api.services.custos.referencias import (
+    ReferenciasAusentes,
+    mensagens_faltas,
+    nomes_cidades,
+)
 from fcontrol_api.utils.responses import success_response
 
 CENTAVO = Decimal('0.01')
@@ -178,14 +190,10 @@ async def simular_custo_missao(payload: SimulacaoInput, session: Session):
             f'- Simulação maior que {MAX_DIAS_SIMULACAO} dias no total'
         )
 
-    for i, p in enumerate(payload.pernoites):
-        for outro in payload.pernoites[i + 1 :]:
-            if p.data_ini < outro.data_fim and outro.data_ini < p.data_fim:
-                erros.append('- Há pernoites com datas sobrepostas')
-                break
-        else:
-            continue
-        break
+    tem_diarias = any(c.sit != 'g' for c in payload.combinacoes)
+    erros.extend(
+        erros_cobertura_pernoites(payload.pernoites, tem_diarias=tem_diarias)
+    )
 
     vistas: set[tuple[str, str]] = set()
     for c in payload.combinacoes:
@@ -221,22 +229,39 @@ async def simular_custo_missao(payload: SimulacaoInput, session: Session):
         for i, p in enumerate(payload.pernoites)
     ]
 
-    # 3. Calcular sobre os caches de referência globais
+    # 3. Calcular sobre os caches de referência globais. Sem valor vigente
+    # para algum dia da simulação, o cálculo se recusa: o simulador não
+    # mostra estimativa com zero no lugar do valor.
     (
         valores_cache,
         soldos_cache,
         grupos_pg,
         grupos_cidade,
     ) = await carregar_caches_custo(session)
-    custos = calcular_custos_frag_mis(
-        frag_input,
-        users_input,
-        pernoites_input,
-        grupos_pg,
-        grupos_cidade,
-        valores_cache,
-        soldos_cache,
-    )
+    try:
+        custos = calcular_custos_frag_mis(
+            frag_input,
+            users_input,
+            pernoites_input,
+            grupos_pg,
+            grupos_cidade,
+            valores_cache,
+            soldos_cache,
+            origem='edicao',
+        )
+    except ReferenciasAusentes as exc:
+        nomes = await nomes_cidades(
+            [f.cidade_codigo for f in exc.faltas], session
+        )
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=(
+                'Não há valores vigentes para simular:\n'
+                + '\n'.join(mensagens_faltas(exc.faltas, nomes))
+            ),
+        ) from exc
+    cache = CacheMissaoV2.model_validate(custos)
+    total_dias, total_diarias, dias_pernoite = dias_universais(cache)
 
     # 4. Totais por combinação: `valor_unitario` já traz o R$ 95 global
     #    somado 1x — exceto em sit='g', que não recebe acréscimo de
@@ -244,14 +269,10 @@ async def simular_custo_missao(payload: SimulacaoInput, session: Session):
     #    `acrec_desloc_missao` e o `ac_desloc` de cada pernoite continuam
     #    saindo crus abaixo: aqui eles descrevem a missão simulada, que
     #    pode ter várias combinações, e não o bolso de um militar.
-    totais_pg_sit: dict = custos.get('totais_pg_sit', {})
     total_geral = Decimal('0')
     combinacoes_out: list[SimulacaoCombinacaoOut] = []
     for c in payload.combinacoes:
-        chave = chave_pg_sit(c.p_g, c.sit)
-        valor_unit = Decimal(
-            str(totais_pg_sit.get(chave, {}).get('total_valor', 0))
-        )
+        valor_unit = cache.totais[chave_combinacao(c.p_g, c.sit)].total
         subtotal = (valor_unit * c.qtd).quantize(
             CENTAVO, rounding=ROUND_HALF_UP
         )
@@ -266,49 +287,43 @@ async def simular_custo_missao(payload: SimulacaoInput, session: Session):
             )
         )
 
-    # 5. Extrato por pernoite (lido do JSONB por ID sintético) + varredura
-    # de valores zerados (vigência ausente na tabela para a data simulada).
-    valores_zerados = False
+    # 5. Extrato por pernoite (lido do cache por ID sintético).
     pernoites_out: list[SimulacaoPernoiteOut] = []
     for i, p in enumerate(payload.pernoites):
-        pnt = custos.get(f'pernoite_{i + 1}', {})
+        pid = str(i + 1)
+        pernoite = cache.pernoites[pid]
         combs_pnt: list[SimulacaoPernoiteCombOut] = []
         for c in payload.combinacoes:
-            bloco = pnt.get(chave_pg_sit(c.p_g, c.sit), {})
-            vals = [
-                SimulacaoValOut(valor=v['valor'], qtd=v['qtd'])
-                for v in bloco.get('vals', [])
-            ]
-            for v in vals:
-                if v.valor == 0 and v.qtd > 0:
-                    valores_zerados = True
+            bloco = pernoite.combinacoes[chave_combinacao(c.p_g, c.sit)]
             combs_pnt.append(
                 SimulacaoPernoiteCombOut(
                     p_g=c.p_g,
                     sit=c.sit,
-                    vals=vals,
-                    subtotal=bloco.get('subtotal', 0),
+                    vals=[
+                        SimulacaoValOut(**val)
+                        for val in vals_de_linhas(bloco.linhas or [])
+                    ],
+                    subtotal=float(bloco.subtotal),
                 )
             )
         pernoites_out.append(
             SimulacaoPernoiteOut(
                 indice=i,
                 cidade_id=p.cidade_id,
-                grupo_cid=pnt.get('grupo_cid', 3),
+                grupo_cid=pernoite.grupo_cid,
                 data_ini=p.data_ini,
                 data_fim=p.data_fim,
-                dias=pnt.get('dias', 0),
-                ac_desloc=pnt.get('ac_desloc', 0),
+                dias=dias_pernoite[pid][0],
+                ac_desloc=float(pernoite.acrescimo),
                 combinacoes=combs_pnt,
             )
         )
 
     resultado = SimulacaoOut(
         total_geral=float(total_geral),
-        total_dias=custos.get('total_dias', 0),
-        total_diarias=custos.get('total_diarias', 0),
-        acrec_desloc_missao=custos.get('acrec_desloc_missao', 0),
-        valores_zerados=valores_zerados,
+        total_dias=total_dias,
+        total_diarias=float(total_diarias),
+        acrec_desloc_missao=int(ACRESCIMO) if payload.acrec_desloc else 0,
         combinacoes=combinacoes_out,
         pernoites=pernoites_out,
     )

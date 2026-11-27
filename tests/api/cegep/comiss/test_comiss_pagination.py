@@ -177,6 +177,56 @@ async def test_ordem_global_colunas(
     assert ids == [registros[i].id for i in indices]
 
 
+@pytest.mark.parametrize('status', ['aberto', 'fechado'])
+@pytest.mark.parametrize('direction', ['asc', 'desc'])
+@pytest.mark.parametrize('order_by', ['computado', 'restante'])
+async def test_ordem_por_valor_em_texto_decimal_e_numerica(
+    client, session, token, users, status, direction, order_by
+):
+    """`vals_comp` é texto no JSONB: a ordem é numérica (999.50 antes de
+    1000.00), não lexicográfica, e comissionamento sem cache vale zero."""
+    user, _ = users
+    valores = ['1000.00', '999.50', '95.00', None]
+    registros = [
+        ComissFactory(
+            user_id=user.id,
+            status=status,
+            dias_cumprir=None,
+            valor_aj_ab=335000,
+            valor_aj_fc=0,
+        )
+        for _ in valores
+    ]
+    session.add_all(registros)
+    await session.flush()
+    for registro, valor in zip(registros, valores, strict=True):
+        registro.cache_calc = {} if valor is None else {'vals_comp': valor}
+    await session.commit()
+    # Computado cresce com o valor; restante é previsto menos computado.
+    crescente = [3, 2, 1, 0]
+    esperado = crescente if order_by == 'computado' else crescente[::-1]
+    if direction == 'desc':
+        esperado = esperado[::-1]
+
+    ids = []
+    for page in range(1, 5) if status == 'fechado' else [1]:
+        response = await client.get(
+            URL,
+            params={
+                'status': status,
+                'order_by': order_by,
+                'direction': direction,
+                'page': page,
+                'per_page': 1,
+            },
+            headers={'Authorization': f'Bearer {token}'},
+        )
+        assert response.status_code == HTTPStatus.OK
+        ids.extend(item['id'] for item in response.json()['data'])
+
+    assert ids == [registros[i].id for i in esperado]
+
+
 @pytest.mark.parametrize('direction', ['asc', 'desc'])
 async def test_antiguidade_nulos_e_desempate(
     client, session, token, users, direction

@@ -1,498 +1,308 @@
-"""Testes para custo_missao (leitura de JSONB)."""
+"""Testes para custo_missao (leitura do cache v2 avaliado)."""
+
+import logging
+
+import pytest
 
 from fcontrol_api.services.custos.leitura import custo_missao
+from tests.services.custos.helpers import (
+    CIDADE_GRUPO_2,
+    CIDADE_SEM_GRUPO,
+    avaliar,
+    calcular,
+    missao,
+    pnt,
+)
+
+LOGGER = 'fcontrol_api.services.custos.leitura'
 
 
-def test_missao_sem_custos():
-    """Missão sem custos retorna zeros."""
-    mis = {'custos': {}, 'pernoites': []}
-    resultado = custo_missao('cp', 'c', mis)
+def _ler(p_g, sit, pernoites, custos, users=(('cp', 'c'),), **extra):
+    """Avalia e lê: o caminho que o router percorre."""
+    avaliacao = avaliar(
+        custos, pernoites, users, acrec_desloc=extra.pop('acrec', False)
+    )
+    return custo_missao(p_g, sit, missao(pernoites, **extra), avaliacao)
+
+
+@pytest.mark.parametrize('vazio', [{}, None, 'invalido'])
+def test_missao_sem_custos_nem_pernoites_e_zero_valido(vazio):
+    """Cache vazio sem pernoites é esperado: zeros sem alerta."""
+    resultado = _ler('cp', 'c', [], vazio)
 
     assert resultado['dias'] == 0
     assert resultado['diarias'] == 0
     assert resultado['valor_total'] == 0
     assert resultado['qtd_ac'] == 0
-    # Sem pernoites o cache vazio é esperado: não sinaliza inconsistência.
-    assert 'custo_inconsistente' not in resultado
+    assert resultado['custo_inconsistente'] is False
+    assert resultado['situacao_custo'] == 'ok'
 
 
-def test_cache_vazio_com_pernoites_sinaliza_inconsistencia():
+def test_missao_sem_chave_custos_e_zero_valido():
+    resultado = custo_missao('cp', 'c', {'pernoites': []}, avaliar({}, []))
+
+    assert resultado['valor_total'] == 0
+    assert resultado['custo_inconsistente'] is False
+
+
+@pytest.mark.parametrize('vazio', [{}, None, 'invalido'])
+def test_cache_vazio_com_pernoites_sinaliza_inconsistencia(vazio, caplog):
     """Cache vazio MAS com pernoites: recálculo pendente.
 
     Regra de segurança: em vez de produzir dinheiro errado, retorna zeros
     e marca `custo_inconsistente` para o frontend exibir o alerta.
     """
-    mis = {'custos': {}, 'pernoites': [{'id': 1}]}
-    resultado = custo_missao('cp', 'c', mis)
+    pernoites = [
+        pnt(1, '2026-10-10', '2026-10-12'),
+        pnt(2, '2026-10-12', '2026-10-13'),
+    ]
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        resultado = _ler('cp', 'c', pernoites, vazio)
 
     assert resultado['custo_inconsistente'] is True
+    assert resultado['situacao_custo'] == 'estrutura_invalida'
     assert resultado['dias'] == 0
     assert resultado['diarias'] == 0
     assert resultado['valor_total'] == 0
     assert resultado['qtd_ac'] == 0
+    assert 'cp|c' in caplog.text
+    assert 'id=1' in caplog.text
 
 
-def test_cache_none_com_pernoites_sinaliza_inconsistencia():
-    """Cache None com pernoites também sinaliza inconsistência."""
-    mis = {'custos': None, 'pernoites': [{'id': 1}, {'id': 2}]}
-    resultado = custo_missao('cp', 'c', mis)
+def test_missao_com_custos_calculados(caches):
+    """Missão com dois pernoites, acréscimo da missão e de um pernoite."""
+    pernoites = [
+        pnt(1, '2026-10-10', '2026-10-13'),
+        pnt(
+            2, '2026-10-13', '2026-10-15', acrec=True, cidade=CIDADE_SEM_GRUPO
+        ),
+    ]
+    custos = calcular(pernoites, [('cp', 'c'), ('cb', 'c')], acrec_desloc=True)
 
-    assert resultado['custo_inconsistente'] is True
-    assert resultado['valor_total'] == 0
+    resultado = _ler(
+        'cp', 'c', pernoites, custos, [('cp', 'c'), ('cb', 'c')], acrec=True
+    )
 
-
-def test_missao_com_custos_calculados():
-    """Missão com JSONB de custos retorna valores corretos."""
-    custos_jsonb = {
-        'total_dias': 5,
-        'total_diarias': 4.5,
-        'acrec_desloc_missao': 95,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 1500.00},
-            'pg_cb_sit_c': {'total_valor': 1200.00},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 3,
-            'ac_desloc': 0,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 425.00, 'qtd': 2.5}],
-                'subtotal': 1062.50,
-            },
-        },
-        'pernoite_2': {
-            'grupo_cid': 3,
-            'dias': 2,
-            'ac_desloc': 95,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 335.00, 'qtd': 2}],
-                'subtotal': 670.00,
-            },
-        },
-    }
-
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}, {'id': 2}],
-    }
-
-    resultado = custo_missao('cp', 'c', mis)
-
+    # 3 diárias de 425 + 2 de 335 + 95 do pernoite + 95 da missão
     assert resultado['dias'] == 5
-    assert resultado['diarias'] == 4.5
-    assert resultado['valor_total'] == 1500.00
-    assert resultado['qtd_ac'] == 2  # 1 da missão + 1 do pernoite_2
+    assert resultado['diarias'] == 5.0
+    assert resultado['valor_total'] == 3 * 425 + 2 * 335 + 95 + 95
+    assert resultado['qtd_ac'] == 2  # 1 da missão + 1 do pernoite 2
+    assert resultado['custo_inconsistente'] is False
+    assert resultado['situacao_custo'] == 'ok'
 
-    pnt1 = resultado['pernoites'][0]
+    pnt1, pnt2 = resultado['pernoites']
     assert pnt1['gp_cid'] == 1
-    assert pnt1['custo']['subtotal'] == 1062.50
-    assert pnt1['custo']['dias'] == 3
-
-    pnt2 = resultado['pernoites'][1]
+    assert pnt1['custo'] == {
+        'subtotal': 1275.0,
+        'ac_desloc': 0.0,
+        'vals': [{'valor': 425.0, 'qtd': 3.0}],
+        'dias': 3,
+    }
     assert pnt2['gp_cid'] == 3
+    assert pnt2['custo']['subtotal'] == 2 * 335 + 95
     assert pnt2['custo']['ac_desloc'] == 95
+    assert pnt2['custo']['vals'] == [{'valor': 335.0, 'qtd': 2.0}]
+    assert pnt2['custo']['dias'] == 2
 
 
-def test_missao_custos_none():
-    """Missão com custos None retorna zeros."""
-    mis = {'custos': None, 'pernoites': []}
-    resultado = custo_missao('cp', 'c', mis)
+def test_combinacao_inexistente_no_cache_zera_tudo(caches, caplog):
+    """Consulta de um pg+sit que o cache não cobre: zeros e alerta."""
+    pernoites = [pnt(1, '2026-10-10', '2026-10-12')]
+    custos = calcular(pernoites, [('cp', 'c')])
 
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        resultado = _ler(
+            'cb', 'c', pernoites, custos, users=[('cp', 'c'), ('cb', 'c')]
+        )
+
+    assert resultado['valor_total'] == 0
     assert resultado['dias'] == 0
+    assert resultado['custo_inconsistente'] is True
+    assert resultado['situacao_custo'] == 'estrutura_invalida'
+    pnt1 = resultado['pernoites'][0]
+    assert pnt1['custo']['subtotal'] == 0
+    assert pnt1['custo']['vals'] == []
+    assert pnt1['gp_cid'] == 1
+    assert 'cb|c' in caplog.text
+
+
+def test_combinacao_fora_do_conjunto_avaliado_e_inconsistente(caches):
+    """pg+sit que nem consta na avaliação: usa a situação geral."""
+    pernoites = [pnt(1, '2026-10-10', '2026-10-12')]
+    custos = calcular(pernoites, [('cp', 'c')])
+
+    resultado = _ler('br', 'c', pernoites, custos)
+
     assert resultado['valor_total'] == 0
+    assert resultado['custo_inconsistente'] is True
 
 
-def test_missao_custos_tipo_invalido():
-    """Missão com custos não-dict (ex: string) retorna zeros."""
-    mis = {'custos': 'invalido', 'pernoites': []}
-    resultado = custo_missao('cp', 'c', mis)
+def test_gratificacao_leitura_do_cache(caches):
+    """Gratificação: 2% do soldo por dia, sem diárias nem acréscimo."""
+    pernoites = [pnt(1, '2026-10-10', '2026-10-14', acrec=True)]
+    custos = calcular(pernoites, [('cp', 'g')], acrec_desloc=True)
 
-    assert resultado['dias'] == 0
-    assert resultado['diarias'] == 0
-    assert resultado['valor_total'] == 0
-    assert resultado['qtd_ac'] == 0
-
-
-def test_missao_sem_chave_custos():
-    """Missão sem a chave 'custos' retorna zeros."""
-    mis = {'pernoites': []}
-    resultado = custo_missao('cp', 'c', mis)
-
-    assert resultado['dias'] == 0
-    assert resultado['valor_total'] == 0
-
-
-def test_pg_sit_inexistente_no_jsonb():
-    """Consulta com pg+sit sem dados no JSONB retorna valor_total 0."""
-    custos_jsonb = {
-        'total_dias': 3,
-        'total_diarias': 2.5,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 850.00},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 2,
-            'ac_desloc': 0,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 425.00, 'qtd': 2}],
-                'subtotal': 850.00,
-            },
-        },
-    }
-
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}],
-    }
-
-    resultado = custo_missao('cb', 'c', mis)
-
-    assert resultado['dias'] == 3
-    assert resultado['diarias'] == 2.5
-    assert resultado['valor_total'] == 0
-    pnt = resultado['pernoites'][0]
-    assert pnt['custo']['subtotal'] == 0
-    assert pnt['custo']['vals'] == []
-
-
-def test_missao_gratificacao_leitura_jsonb():
-    """Leitura de custos JSONB para gratificação (sit='g')."""
-    custos_jsonb = {
-        'total_dias': 5,
-        'total_diarias': 0,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cp_sit_g': {'total_valor': 997.60},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 5,
-            'ac_desloc': 0,
-            'pg_cp_sit_g': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 199.52, 'qtd': 5}],
-                'subtotal': 997.60,
-            },
-        },
-    }
-
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}],
-    }
-
-    resultado = custo_missao('cp', 'g', mis)
+    resultado = _ler(
+        'cp', 'g', pernoites, custos, users=[('cp', 'g')], acrec=True
+    )
 
     assert resultado['dias'] == 5
+    assert resultado['diarias'] == 0
     assert resultado['valor_total'] == 997.60
     assert resultado['qtd_ac'] == 0
-    pnt = resultado['pernoites'][0]
-    assert pnt['custo']['subtotal'] == 997.60
-    assert pnt['custo']['vals'] == [{'valor': 199.52, 'qtd': 5}]
-    assert pnt['custo']['dias'] == 5
+    pnt1 = resultado['pernoites'][0]
+    assert pnt1['custo']['subtotal'] == 997.60
+    assert pnt1['custo']['ac_desloc'] == 0
+    assert pnt1['custo']['vals'] == [{'valor': 199.52, 'qtd': 5}]
+    assert pnt1['custo']['dias'] == 5
 
 
-def test_sem_acrescimo_missao_com_acrescimo_pernoite():
-    """Acréscimo apenas em pernoites, sem acréscimo da missão."""
-    custos_jsonb = {
-        'total_dias': 4,
-        'total_diarias': 3.5,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 1420.00},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 2,
-            'ac_desloc': 95,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 425.00, 'qtd': 1.5}],
-                'subtotal': 732.50,
-            },
-        },
-        'pernoite_2': {
-            'grupo_cid': 3,
-            'dias': 2,
-            'ac_desloc': 95,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 335.00, 'qtd': 2}],
-                'subtotal': 765.00,
-            },
-        },
-    }
+def test_acrescimo_so_nos_pernoites(caches):
+    pernoites = [
+        pnt(1, '2026-10-10', '2026-10-12', acrec=True),
+        pnt(2, '2026-10-12', '2026-10-14', acrec=True),
+    ]
+    custos = calcular(pernoites, [('cp', 'c')])
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}, {'id': 2}],
-    }
-
-    resultado = custo_missao('cp', 'c', mis)
+    resultado = _ler('cp', 'c', pernoites, custos)
 
     assert resultado['qtd_ac'] == 2
-    assert resultado['pernoites'][0]['custo']['ac_desloc'] == 95
-    assert resultado['pernoites'][1]['custo']['ac_desloc'] == 95
+    assert [p['custo']['ac_desloc'] for p in resultado['pernoites']] == [
+        95,
+        95,
+    ]
 
 
-def test_com_acrescimo_missao_sem_acrescimo_pernoite():
-    """Acréscimo apenas na missão, sem acréscimo nos pernoites."""
-    custos_jsonb = {
-        'total_dias': 3,
-        'total_diarias': 2,
-        'acrec_desloc_missao': 95,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 850.00},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 3,
-            'ac_desloc': 0,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 425.00, 'qtd': 2}],
-                'subtotal': 850.00,
-            },
-        },
-    }
+def test_acrescimo_so_na_missao(caches):
+    pernoites = [pnt(1, '2026-10-10', '2026-10-13')]
+    custos = calcular(pernoites, [('cp', 'c')], acrec_desloc=True)
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}],
-    }
-
-    resultado = custo_missao('cp', 'c', mis)
+    resultado = _ler('cp', 'c', pernoites, custos, acrec=True)
 
     assert resultado['qtd_ac'] == 1
+    assert resultado['valor_total'] == 3 * 425 + 95
+    assert resultado['pernoites'][0]['custo']['ac_desloc'] == 0
 
 
-def test_missao_tres_pernoites():
-    """Missão com 3 pernoites em cidades de grupos diferentes."""
-    custos_jsonb = {
-        'total_dias': 9,
-        'total_diarias': 7.5,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cl_sit_c': {'total_valor': 3277.50},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 3,
-            'ac_desloc': 0,
-            'pg_cl_sit_c': {
-                'grupo_pg': 2,
-                'vals': [{'valor': 510.00, 'qtd': 2}],
-                'subtotal': 1020.00,
-            },
-        },
-        'pernoite_2': {
-            'grupo_cid': 2,
-            'dias': 3,
-            'ac_desloc': 0,
-            'pg_cl_sit_c': {
-                'grupo_pg': 2,
-                'vals': [{'valor': 450.00, 'qtd': 2.5}],
-                'subtotal': 1125.00,
-            },
-        },
-        'pernoite_3': {
-            'grupo_cid': 3,
-            'dias': 3,
-            'ac_desloc': 95,
-            'pg_cl_sit_c': {
-                'grupo_pg': 2,
-                'vals': [{'valor': 395.00, 'qtd': 3}],
-                'subtotal': 1132.50,
-            },
-        },
-    }
+def test_missao_tres_pernoites_de_grupos_diferentes(caches):
+    """Cada pernoite lê o grupo da cidade e o subtotal do seu bloco."""
+    pernoites = [
+        pnt(1, '2026-10-10', '2026-10-12'),
+        pnt(2, '2026-10-12', '2026-10-14', cidade=CIDADE_GRUPO_2),
+        pnt(
+            3, '2026-10-14', '2026-10-17', acrec=True, cidade=CIDADE_SEM_GRUPO
+        ),
+    ]
+    custos = calcular(pernoites, [('cl', 'c')])
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}, {'id': 2}, {'id': 3}],
-    }
+    resultado = _ler('cl', 'c', pernoites, custos, users=[('cl', 'c')])
 
-    resultado = custo_missao('cl', 'c', mis)
-
-    assert resultado['dias'] == 9
-    assert resultado['diarias'] == 7.5
-    assert resultado['valor_total'] == 3277.50
+    assert resultado['dias'] == 7
+    assert resultado['diarias'] == 7.0
+    assert resultado['valor_total'] == 2 * 510 + 2 * 450 + 3 * 395 + 95
     assert resultado['qtd_ac'] == 1
-
-    assert resultado['pernoites'][0]['gp_cid'] == 1
-    assert resultado['pernoites'][0]['custo']['subtotal'] == 1020.00
-    assert resultado['pernoites'][1]['gp_cid'] == 2
-    assert resultado['pernoites'][1]['custo']['subtotal'] == 1125.00
-    assert resultado['pernoites'][2]['gp_cid'] == 3
-    assert resultado['pernoites'][2]['custo']['subtotal'] == 1132.50
-    assert resultado['pernoites'][2]['custo']['ac_desloc'] == 95
+    p1, p2, p3 = resultado['pernoites']
+    assert [p['gp_cid'] for p in (p1, p2, p3)] == [1, 2, 3]
+    assert p1['custo']['subtotal'] == 1020
+    assert p2['custo']['subtotal'] == 900
+    assert p3['custo']['subtotal'] == 3 * 395 + 95
+    assert p3['custo']['ac_desloc'] == 95
 
 
-def test_pernoite_sem_dados_no_jsonb():
-    """Pernoite referenciado mas ausente no JSONB usa defaults."""
-    custos_jsonb = {
-        'total_dias': 2,
-        'total_diarias': 1,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 335.00},
-        },
-        'pernoite_1': {
-            'grupo_cid': 3,
-            'dias': 2,
-            'ac_desloc': 0,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 335.00, 'qtd': 1}],
-                'subtotal': 335.00,
-            },
-        },
-    }
+def test_pernoite_da_missao_ausente_do_cache_usa_padroes(caches):
+    """Com hash conferindo isso é estrutura inválida; ainda assim a leitura
+    de um pernoite sem bloco no cache não levanta e devolve os padrões."""
+    pernoites = [pnt(1, '2026-10-10', '2026-10-12')]
+    custos = calcular(pernoites, [('cp', 'c')])
+    avaliacao = avaliar(custos, pernoites)
+    mis = missao(pernoites)
+    mis['pernoites'].append({'id': 2})
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}, {'id': 2}],
-    }
+    resultado = custo_missao('cp', 'c', mis, avaliacao)
 
-    resultado = custo_missao('cp', 'c', mis)
-
-    pnt1 = resultado['pernoites'][0]
-    assert pnt1['gp_cid'] == 3
-    assert pnt1['custo']['subtotal'] == 335.00
-
+    assert resultado['pernoites'][0]['custo']['subtotal'] == 850
     pnt2 = resultado['pernoites'][1]
     assert pnt2['gp_cid'] == 3
-    assert pnt2['custo']['subtotal'] == 0
-    assert pnt2['custo']['ac_desloc'] == 0
-    assert pnt2['custo']['vals'] == []
-    assert pnt2['custo']['dias'] == 0
-
-
-def test_dois_usuarios_consulta_separada():
-    """Dois pg+sit no JSONB, cada consulta retorna seu valor."""
-    custos_jsonb = {
-        'total_dias': 3,
-        'total_diarias': 2,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 670.00},
-            'pg_cb_sit_c': {'total_valor': 560.00},
-        },
-        'pernoite_1': {
-            'grupo_cid': 3,
-            'dias': 3,
-            'ac_desloc': 0,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 335.00, 'qtd': 2}],
-                'subtotal': 670.00,
-            },
-            'pg_cb_sit_c': {
-                'grupo_pg': 4,
-                'vals': [{'valor': 280.00, 'qtd': 2}],
-                'subtotal': 560.00,
-            },
-        },
+    assert pnt2['custo'] == {
+        'subtotal': 0,
+        'ac_desloc': 0,
+        'vals': [],
+        'dias': 0,
     }
 
-    mis_cp = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}],
-    }
-    resultado_cp = custo_missao('cp', 'c', mis_cp)
-    assert resultado_cp['valor_total'] == 670.00
-    assert resultado_cp['pernoites'][0]['custo']['subtotal'] == 670.00
 
-    mis_cb = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}],
-    }
-    resultado_cb = custo_missao('cb', 'c', mis_cb)
-    assert resultado_cb['valor_total'] == 560.00
-    assert resultado_cb['pernoites'][0]['custo']['subtotal'] == 560.00
+def test_dois_usuarios_consulta_separada(caches):
+    pernoites = [pnt(1, '2026-10-10', '2026-10-12', cidade=CIDADE_SEM_GRUPO)]
+    users = [('cp', 'c'), ('cb', 'c')]
+    custos = calcular(pernoites, users)
+
+    cp = _ler('cp', 'c', pernoites, custos, users)
+    cb = _ler('cb', 'c', pernoites, custos, users)
+
+    assert cp['valor_total'] == 670
+    assert cp['pernoites'][0]['custo']['subtotal'] == 670
+    assert cb['valor_total'] == 560
+    assert cb['pernoites'][0]['custo']['subtotal'] == 560
 
 
-def test_missao_diarias_fracionadas():
-    """Missão com total_diarias fracionado (meia-diária)."""
-    custos_jsonb = {
-        'total_dias': 3,
-        'total_diarias': 2.5,
-        'acrec_desloc_missao': 95,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 1157.50},
-        },
-        'pernoite_1': {
-            'grupo_cid': 1,
-            'dias': 3,
-            'ac_desloc': 95,
-            'pg_cp_sit_c': {
-                'grupo_pg': 3,
-                'vals': [{'valor': 425.00, 'qtd': 2.5}],
-                'subtotal': 1157.50,
-            },
-        },
-    }
+def test_diarias_fracionadas_da_meia_diaria(caches):
+    pernoites = [pnt(1, '2026-10-10', '2026-10-13', meia=True, acrec=True)]
+    custos = calcular(pernoites, [('cp', 'c')], acrec_desloc=True)
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [{'id': 1}],
-    }
+    resultado = _ler('cp', 'c', pernoites, custos, acrec=True)
 
-    resultado = custo_missao('cp', 'c', mis)
-
-    assert resultado['dias'] == 3
-    assert resultado['diarias'] == 2.5
-    assert resultado['valor_total'] == 1157.50
+    assert resultado['dias'] == 4
+    assert resultado['diarias'] == 3.5
+    assert resultado['valor_total'] == 3.5 * 425 + 95 + 95
     assert resultado['qtd_ac'] == 2
-    pnt = resultado['pernoites'][0]
-    assert pnt['custo']['vals'][0]['qtd'] == 2.5
+    assert resultado['pernoites'][0]['custo']['vals'] == [
+        {'valor': 425.0, 'qtd': 3.5}
+    ]
 
 
-def test_missao_preserva_campos_originais():
-    """custo_missao adiciona campos sem remover os originais."""
-    custos_jsonb = {
-        'total_dias': 2,
-        'total_diarias': 1,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            'pg_cp_sit_c': {'total_valor': 335.00},
-        },
-    }
+def test_preserva_campos_originais(caches):
+    pernoites = [pnt(1, '2026-10-10', '2026-10-12')]
+    custos = calcular(pernoites, [('cp', 'c')])
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [],
-        'nome_missao': 'Op Teste',
-        'localidade': 'Brasília',
-    }
-
-    resultado = custo_missao('cp', 'c', mis)
+    resultado = _ler(
+        'cp',
+        'c',
+        pernoites,
+        custos,
+        nome_missao='Op Teste',
+        localidade='Brasília',
+    )
 
     assert resultado['dias'] == 2
-    assert resultado['valor_total'] == 335.00
+    assert resultado['valor_total'] == 850
     assert resultado['nome_missao'] == 'Op Teste'
     assert resultado['localidade'] == 'Brasília'
 
 
-def test_missao_totais_pg_sit_ausente():
-    """JSONB sem chave totais_pg_sit retorna valor_total 0."""
-    custos_jsonb = {
-        'total_dias': 2,
-        'total_diarias': 1,
-        'acrec_desloc_missao': 0,
-    }
+def test_dados_alterados_mostra_o_valor_gravado_com_aviso(caches):
+    """Hash divergente: o cache velho ainda é lido, mas sinalizado."""
+    gravados = [pnt(1, '2026-10-10', '2026-10-12')]
+    custos = calcular(gravados, [('cp', 'c')])
+    editados = [pnt(1, '2026-10-10', '2026-10-15')]
 
-    mis = {
-        'custos': custos_jsonb,
-        'pernoites': [],
-    }
+    resultado = _ler('cp', 'c', editados, custos)
 
-    resultado = custo_missao('cp', 'c', mis)
+    assert resultado['situacao_custo'] == 'dados_alterados'
+    assert resultado['custo_inconsistente'] is True
+    assert resultado['valor_total'] == 850
 
-    assert resultado['dias'] == 2
-    assert resultado['valor_total'] == 0
+
+def test_combinacao_nova_so_ela_fica_zerada(caches):
+    """Militar incluído depois do cálculo: só a sua combinação zera."""
+    pernoites = [pnt(1, '2026-10-10', '2026-10-12')]
+    custos = calcular(pernoites, [('cp', 'c')])
+    users = [('cp', 'c'), ('cb', 'c')]
+
+    antigo = _ler('cp', 'c', pernoites, custos, users)
+    novo = _ler('cb', 'c', pernoites, custos, users)
+
+    assert antigo['situacao_custo'] == 'dados_alterados'
+    assert antigo['valor_total'] == 850
+    assert novo['situacao_custo'] == 'estrutura_invalida'
+    assert novo['valor_total'] == 0

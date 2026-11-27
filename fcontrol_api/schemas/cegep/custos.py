@@ -1,10 +1,15 @@
 """Schemas para inputs de cálculo de custos de missões."""
 
-from datetime import date
+from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from fcontrol_api.enums.posto_grad import PostoGradEnum
+
+SituacaoCusto = Literal[
+    'ok', 'dados_alterados', 'estrutura_invalida', 'formula_anterior'
+]
 
 
 class CustoPernoiteInput(BaseModel):
@@ -62,6 +67,12 @@ class CustoFragMisInput(BaseModel):
     acrec_desloc: bool = Field(
         ...,
         description='Se a missão tem acréscimo de deslocamento global (R$ 95)',
+    )
+    afast: datetime | None = Field(
+        None, description='Afastamento da missão (entra no hash de entrada)'
+    )
+    regres: datetime | None = Field(
+        None, description='Regresso da missão (entra no hash de entrada)'
     )
 
     class Config:

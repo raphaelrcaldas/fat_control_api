@@ -14,7 +14,14 @@ from http import HTTPStatus
 
 import pytest
 
-from tests.factories import ComissFactory, FragMisFactory, UserFragFactory
+from fcontrol_api.services.custos import carregar_caches_custo
+from fcontrol_api.services.missao import aplicar_custos_missao
+from tests.factories import (
+    ComissFactory,
+    FragMisFactory,
+    PernoiteFragFactory,
+    UserFragFactory,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -41,41 +48,45 @@ async def comiss_existente(session, users):
 async def comiss_fechavel(session, users):
     """Comissionamento pronto para fechar: uma missão e completude 100%.
 
-    `dias_cumprir` casa com o `total_dias` do cache de custos da missão,
-    então a única regra de `validar_fechamento_comiss` ainda em jogo é a
-    da data de fechamento — que é o que os testes abaixo exercitam.
+    A missão tem um pernoite e o cache de custos v2 gravado como no
+    cadastro; `dias_cumprir` casa com os dias dela, então a única regra de
+    `validar_fechamento_comiss` ainda em jogo é a da data de fechamento —
+    que é o que os testes abaixo exercitam.
     Devolve `(comiss, regresso)` com o regresso já em `date`.
     """
     user, _ = users
     today = date.today()
-    afast = datetime.combine(today + timedelta(days=30), time(8, 0))
-    regres = datetime.combine(today + timedelta(days=33), time(18, 0))
+    ini = today + timedelta(days=30)
+    fim = today + timedelta(days=33)
+    afast = datetime.combine(ini, time(8, 0))
+    regres = datetime.combine(fim, time(18, 0))
+
+    missao = FragMisFactory(afast=afast, regres=regres, acrec_desloc=False)
+    session.add(missao)
+    await session.flush()
+    participante = UserFragFactory(
+        frag_id=missao.id, user_id=user.id, sit='c', p_g=user.p_g
+    )
+    pernoite = PernoiteFragFactory(
+        frag_id=missao.id, data_ini=ini, data_fim=fim
+    )
+    session.add_all([participante, pernoite])
+    await session.flush()
+    aplicar_custos_missao(
+        missao,
+        [participante],
+        [pernoite],
+        await carregar_caches_custo(session),
+    )
+    dias = missao.custos['totais'][f'{user.p_g}|c']['dias']
 
     comiss = ComissFactory(
         user_id=user.id,
         data_ab=today,
         data_fc=today + timedelta(days=90),
-        dias_cumprir=4,
+        dias_cumprir=dias,
     )
-    missao = FragMisFactory(afast=afast, regres=regres)
-    session.add_all([comiss, missao])
-    await session.commit()
-    await session.refresh(missao)
-
-    missao.custos = {
-        'total_dias': 4,
-        'total_diarias': 3.5,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {f'pg_{user.p_g}_sit_c': {'total_valor': 1200.00}},
-    }
-    session.add(
-        UserFragFactory(
-            frag_id=missao.id,
-            user_id=user.id,
-            sit='c',
-            p_g=user.p_g,
-        )
-    )
+    session.add(comiss)
     await session.commit()
     await session.refresh(comiss)
 
@@ -90,10 +101,10 @@ def _payload_fechamento(comiss, user_id: int, data_fc: date) -> dict:
         'dep': comiss.dep,
         'data_ab': comiss.data_ab.isoformat(),
         'qtd_aj_ab': comiss.qtd_aj_ab,
-        'valor_aj_ab': comiss.valor_aj_ab,
+        'valor_aj_ab': float(comiss.valor_aj_ab),
         'data_fc': data_fc.isoformat(),
         'qtd_aj_fc': comiss.qtd_aj_fc,
-        'valor_aj_fc': comiss.valor_aj_fc,
+        'valor_aj_fc': float(comiss.valor_aj_fc),
         'dias_cumprir': comiss.dias_cumprir,
         'doc_prop': comiss.doc_prop,
         'doc_aut': comiss.doc_aut,
@@ -287,10 +298,10 @@ async def test_update_comiss_close_incompleto_rejeitado(
         'dep': comiss_existente.dep,
         'data_ab': comiss_existente.data_ab.isoformat(),
         'qtd_aj_ab': comiss_existente.qtd_aj_ab,
-        'valor_aj_ab': comiss_existente.valor_aj_ab,
+        'valor_aj_ab': float(comiss_existente.valor_aj_ab),
         'data_fc': comiss_existente.data_fc.isoformat(),
         'qtd_aj_fc': comiss_existente.qtd_aj_fc,
-        'valor_aj_fc': comiss_existente.valor_aj_fc,
+        'valor_aj_fc': float(comiss_existente.valor_aj_fc),
         'dias_cumprir': comiss_existente.dias_cumprir,
         'doc_prop': comiss_existente.doc_prop,
         'doc_aut': comiss_existente.doc_aut,

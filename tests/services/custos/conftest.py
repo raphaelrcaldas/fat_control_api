@@ -5,11 +5,13 @@ Dados reais extraídos do Supabase (seed data) para cálculos verificáveis.
 
 from datetime import date
 from decimal import Decimal
+from itertools import count
 
 import pytest
 
 from fcontrol_api.models.cegep.diarias import DiariaValor
 from fcontrol_api.models.shared.posto_grad import Soldo
+from tests.services.custos import helpers
 
 
 @pytest.fixture
@@ -20,15 +22,19 @@ def valores_diarias_cache():
     Valores reais vigentes desde 2025-01-01.
     """
     data_inicio = date(2025, 1, 1)
+    ids = count(1)
 
     def _criar_diaria(grupo_pg, grupo_cid, valor):
-        return DiariaValor(
+        diaria = DiariaValor(
             grupo_pg=grupo_pg,
             grupo_cid=grupo_cid,
             valor=Decimal(str(valor)),
             data_inicio=data_inicio,
             data_fim=None,
         )
+        # O id vem do banco em produção; aqui é atribuído à mão.
+        diaria.id = next(ids)
+        return diaria
 
     return {
         # Grupo PG 1 (Oficiais Generais)
@@ -58,14 +64,17 @@ def soldos_cache():
     Valores reais vigentes desde 2026-01-01.
     """
     data_inicio = date(2026, 1, 1)
+    ids = count(1)
 
     def _criar_soldo(pg, valor):
-        return Soldo(
+        soldo = Soldo(
             pg=pg,
             valor=Decimal(str(valor)),
             data_inicio=data_inicio,
             data_fim=None,
         )
+        soldo.id = next(ids)
+        return soldo
 
     return {
         '1s': [_criar_soldo('1s', 5988.00)],
@@ -125,3 +134,16 @@ def grupos_cidade():
         4106902: 2,  # Curitiba
         # Grupo 3 = default para demais localidades
     }
+
+
+@pytest.fixture
+def caches(valores_diarias_cache, soldos_cache, grupos_pg, grupos_cidade):
+    """Registra os caches usados por `helpers.calcular`."""
+    helpers.CACHES.clear()
+    helpers.CACHES.update(
+        valores=valores_diarias_cache,
+        soldos=soldos_cache,
+        grupos_pg=grupos_pg,
+        grupos_cidade=grupos_cidade,
+    )
+    return helpers.CACHES

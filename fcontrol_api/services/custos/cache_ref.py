@@ -7,6 +7,9 @@ detecção de drift por alteração nessas tabelas (fase 2) parte daqui.
 """
 
 from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,3 +63,50 @@ async def carregar_caches_custo(session: AsyncSession) -> tuple:
         ).all()
     )
     return valores_cache, soldos_cache, grupos_pg, grupos_cidade
+
+
+@dataclass(frozen=True)
+class ReferenciaFotografada:
+    """Linha de diária ou soldo desacoplada do ORM.
+
+    Serve ao que `resolver_referencia` lê (`id`, `valor` e vigência) e não
+    muda quando a linha original é alterada na sessão.
+    """
+
+    id: int
+    valor: Decimal
+    data_inicio: date
+    data_fim: date | None
+
+
+async def fotografar_caches_custo(session: AsyncSession) -> tuple:
+    """Mesmo formato de `carregar_caches_custo`, com as diárias e os soldos
+    copiados para objetos que a sessão não rastreia.
+
+    Quem vai alterar uma tarifa chama isto antes da alteração: o recálculo
+    compara as faltas de referência de antes e de depois dela.
+    """
+    (
+        valores_cache,
+        soldos_cache,
+        grupos_pg,
+        grupos_cidade,
+    ) = await carregar_caches_custo(session)
+
+    def copiar(linhas):
+        return [
+            ReferenciaFotografada(
+                id=linha.id,
+                valor=Decimal(linha.valor),
+                data_inicio=linha.data_inicio,
+                data_fim=linha.data_fim,
+            )
+            for linha in linhas
+        ]
+
+    return (
+        {chave: copiar(linhas) for chave, linhas in valores_cache.items()},
+        {chave: copiar(linhas) for chave, linhas in soldos_cache.items()},
+        grupos_pg,
+        grupos_cidade,
+    )

@@ -1,7 +1,14 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
 from fcontrol_api.schemas.cegep.missoes import FragMisEmbed, FragMisSchema
 from fcontrol_api.schemas.users import UserPublic
@@ -20,7 +27,7 @@ ComissOrderBy = Literal[
 ]
 
 
-class ComissSchema(BaseModel):
+class ComissReadSchema(BaseModel):
     id: Optional[int] = None
     user_id: int
     status: Literal['aberto', 'fechado']
@@ -34,13 +41,33 @@ class ComissSchema(BaseModel):
     qtd_aj_fc: float
     valor_aj_fc: float
 
-    dias_cumprir: int | None
+    dias_cumprir: int | None = None
 
     doc_prop: TextoLivre
     doc_aut: TextoLivre
-    doc_enc: TextoLivre | None
+    doc_enc: TextoLivre | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ComissSchema(ComissReadSchema):
+    """Contrato de escrita; registros legados usam ComissReadSchema."""
+
+    qtd_aj_ab: float = Field(ge=0, allow_inf_nan=False)
+    valor_aj_ab: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    qtd_aj_fc: float = Field(ge=0, allow_inf_nan=False)
+    valor_aj_fc: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    dias_cumprir: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode='after')
+    def validar_periodo(self):
+        if self.data_fc < self.data_ab:
+            raise ValueError('Fechamento anterior à abertura')
+        return self
+
+    @field_serializer('valor_aj_ab', 'valor_aj_fc', when_used='json')
+    def serialize_money(self, value: Decimal) -> float:
+        return float(value)
 
 
 class ComissLogOut(BaseModel):
@@ -134,7 +161,7 @@ class ComissDeletePreview(BaseModel):
     missoes: list[ComissMissaoPreview]
 
 
-class ComissOutSchema(ComissSchema):
+class ComissOutSchema(ComissReadSchema):
     dias_cumpridos: int = 0
     user: UserPublic
     missoes: list[FragMisSchema] = []

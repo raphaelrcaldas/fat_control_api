@@ -6,6 +6,7 @@ Requer autenticacao.
 """
 
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from http import HTTPStatus
 
 import pytest
@@ -17,7 +18,10 @@ from fcontrol_api.models.cegep.missoes import (
     PernoiteFrag,
     UserFrag,
 )
-from fcontrol_api.services.custos.integridade import chave_pg_sit
+from fcontrol_api.services.custos.formato import (
+    CacheMissaoV2,
+    chave_combinacao,
+)
 from tests.factories import (
     ComissFactory,
     EtiquetaFactory,
@@ -153,6 +157,53 @@ async def test_create_missao_missing_required_field(client, token):
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+async def test_create_missao_sem_pernoite_e_recusada(
+    client, session, token, missao_base_payload
+):
+    """Não existe missão sem pernoite: 400, junto dos demais erros."""
+    payload = {**missao_base_payload, 'pernoites': []}
+    payload['regres'] = payload['afast']
+
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=payload,
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.text
+    mensagem = response.json()['message']
+    assert '- A missão precisa de ao menos um pernoite' in mensagem
+    assert '- A data de regresso deve ser posterior' in mensagem
+    assert not await session.scalar(
+        select(FragMis).where(FragMis.n_doc == '3001')
+    )
+
+
+async def test_update_missao_sem_pernoite_e_recusada(
+    client, session, token, missao_existente, missao_base_payload
+):
+    payload = {
+        **missao_base_payload,
+        'id': missao_existente.id,
+        'n_doc': missao_existente.n_doc,
+        'pernoites': [],
+    }
+
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=payload,
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST, response.text
+    assert (
+        '- A missão precisa de ao menos um pernoite'
+        in response.json()['message']
+    )
+    await session.refresh(missao_existente)
+    assert missao_existente.desc != payload['desc']
 
 
 async def test_update_missao_success(
@@ -559,11 +610,11 @@ async def test_create_missao_verifica_custos_structure(
     )
     assert db_missao is not None
     assert db_missao.custos is not None
-    assert 'total_dias' in db_missao.custos
-    assert 'total_diarias' in db_missao.custos
-    assert 'totais_pg_sit' in db_missao.custos
-    assert isinstance(db_missao.custos['total_dias'], int)
-    assert isinstance(db_missao.custos['total_diarias'], (int, float))
+    cache = CacheMissaoV2.model_validate(db_missao.custos)
+    assert cache.meta.versao_formula == 2
+    assert len(cache.pernoites) == 1
+    chave = chave_combinacao(payload['users'][0]['p_g'], 'd')
+    assert set(cache.totais) == {chave}
 
 
 async def test_create_missao_sit_g_calcula_grat_rep(
@@ -673,9 +724,10 @@ async def test_create_missao_acrec_desloc_adds_value(
         select(FragMis).where(FragMis.n_doc == '9003')
     )
     assert db_missao is not None
-    assert db_missao.custos is not None
+    cache = CacheMissaoV2.model_validate(db_missao.custos)
     # Verifica que acrec_desloc foi considerado
-    assert 'acrec_desloc_missao' in db_missao.custos
+    total = cache.totais[chave_combinacao(user.p_g, 'd')]
+    assert total.acrescimo_missao == Decimal('95.00')
 
 
 async def test_create_missao_multiple_pernoites(client, session, token, users):
@@ -1242,19 +1294,19 @@ async def test_grat_rep_nao_recebe_acrescimo_de_deslocamento(
     db_missao = await session.scalar(
         select(FragMis).where(FragMis.n_doc == '9101')
     )
-    custos = db_missao.custos
-    chave = chave_pg_sit(user.p_g, 'g')
+    cache = CacheMissaoV2.model_validate(db_missao.custos)
+    chave = chave_combinacao(user.p_g, 'g')
 
-    total_g = custos['totais_pg_sit'][chave]['total_valor']
+    total_g = cache.totais[chave]
     soma_pernoites = sum(
-        bloco[chave]['subtotal']
-        for nome, bloco in custos.items()
-        if nome.startswith('pernoite_')
+        (p.combinacoes[chave].subtotal for p in cache.pernoites.values()),
+        Decimal(0),
     )
 
     # o total do militar em 'g' e exatamente a soma dos pernoites:
     # nenhum acrescimo de deslocamento entrou por cima
-    assert total_g == pytest.approx(soma_pernoites)
+    assert total_g.acrescimo_missao == 0
+    assert total_g.total == soma_pernoites
 
 
 async def test_diaria_continua_recebendo_o_acrescimo_da_missao(
@@ -1274,15 +1326,14 @@ async def test_diaria_continua_recebendo_o_acrescimo_da_missao(
     db_missao = await session.scalar(
         select(FragMis).where(FragMis.n_doc == '9102')
     )
-    custos = db_missao.custos
-    chave = chave_pg_sit(user.p_g, 'd')
+    cache = CacheMissaoV2.model_validate(db_missao.custos)
+    chave = chave_combinacao(user.p_g, 'd')
 
-    total_d = custos['totais_pg_sit'][chave]['total_valor']
+    total_d = cache.totais[chave]
     soma_pernoites = sum(
-        bloco[chave]['subtotal']
-        for nome, bloco in custos.items()
-        if nome.startswith('pernoite_')
+        (p.combinacoes[chave].subtotal for p in cache.pernoites.values()),
+        Decimal(0),
     )
 
-    assert custos['acrec_desloc_missao'] == 95
-    assert total_d == pytest.approx(soma_pernoites + 95)
+    assert total_d.acrescimo_missao == Decimal('95.00')
+    assert total_d.total == soma_pernoites + Decimal('95.00')

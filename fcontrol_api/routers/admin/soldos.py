@@ -10,6 +10,7 @@ from sqlalchemy.future import select
 from fcontrol_api.database import get_session
 from fcontrol_api.models.cegep.missoes import FragMis, PernoiteFrag, UserFrag
 from fcontrol_api.models.shared.posto_grad import PostoGrad, Soldo
+from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.cegep.soldo import (
     SoldoCreate,
     SoldoPublic,
@@ -17,20 +18,26 @@ from fcontrol_api.schemas.cegep.soldo import (
     SoldoUpdate,
 )
 from fcontrol_api.schemas.response import ApiResponse
-from fcontrol_api.services.missao import recalcular_custos_missoes
+from fcontrol_api.security import get_current_user
+from fcontrol_api.services.custos import fotografar_caches_custo
+from fcontrol_api.services.missao import (
+    bloquear_referencias_custo,
+    mensagem_sem_referencia,
+    recalcular_custos_missoes,
+)
 from fcontrol_api.services.vigencia import garantir_sem_sobreposicao
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 # Tabela de soldos (referência financeira nacional): control-plane de
 # sistema. O gate `require_system_admin` é aplicado uma única vez no grupo
 # admin (routers/admin/__init__.py) — este router não repete a dependência.
 #
-# Todo recálculo aqui vai com `afeta_comiss=False`: soldo só entra no
-# cálculo de `sit='g'` (gratificação de representação), e o cache do
-# comissionamento lê só `sit='c'`. Diárias, que afetam os dois, mantêm o
-# padrão. Ver `recalcular_custos_missoes`.
+# Todo recálculo aqui reagrega também os comissionamentos abertos afetados
+# (ver `recalcular_custos_missoes`), mesmo que soldo só entre no cálculo de
+# `sit='g'`: o cache do comissionamento acompanha sempre as missões dele.
 router = APIRouter(prefix='/soldos', tags=['Admin - Soldos'])
 
 
@@ -174,8 +181,11 @@ async def get_soldo(soldo_id: int, session: Session):
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[SoldoPublic],
 )
-async def create_soldo(soldo: SoldoCreate, session: Session):
+async def create_soldo(
+    soldo: SoldoCreate, session: Session, current_user: CurrentUser
+):
     """Cria um novo registro de soldo"""
+    await bloquear_referencias_custo(session, exclusiva=True)
     if soldo.data_fim and soldo.data_fim <= soldo.data_inicio:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
@@ -202,9 +212,14 @@ async def create_soldo(soldo: SoldoCreate, session: Session):
         )
     )
 
+    referencias_antes = await fotografar_caches_custo(session)
+
     if anterior:
         nova_data_fim = soldo.data_inicio - timedelta(days=1)
-        if nova_data_fim < anterior.data_inicio:
+        # A vigência anterior precisa terminar depois de começar (a tabela
+        # exige `data_inicio < data_fim`): começar no dia seguinte ao início
+        # dela também é recusado, em vez de estourar a restrição (500).
+        if nova_data_fim <= anterior.data_inicio:
             raise HTTPException(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail=(
@@ -235,8 +250,12 @@ async def create_soldo(soldo: SoldoCreate, session: Session):
     session.add(new_soldo)
     await session.flush()
 
-    await recalcular_custos_missoes(
-        soldo.data_inicio, soldo.data_fim, session, afeta_comiss=False
+    resultado = await recalcular_custos_missoes(
+        soldo.data_inicio,
+        None if anterior else soldo.data_fim,
+        session,
+        user_id=current_user.id,
+        referencias_antes=referencias_antes,
     )
 
     await session.commit()
@@ -244,7 +263,8 @@ async def create_soldo(soldo: SoldoCreate, session: Session):
 
     return success_response(
         data=SoldoPublic.model_validate(new_soldo),
-        message='Soldo criado com sucesso',
+        message='Soldo criado com sucesso'
+        + mensagem_sem_referencia(resultado),
     )
 
 
@@ -252,8 +272,14 @@ async def create_soldo(soldo: SoldoCreate, session: Session):
     '/{soldo_id}',
     response_model=ApiResponse[SoldoPublic],
 )
-async def update_soldo(soldo_id: int, soldo: SoldoUpdate, session: Session):
+async def update_soldo(
+    soldo_id: int,
+    soldo: SoldoUpdate,
+    session: Session,
+    current_user: CurrentUser,
+):
     """Atualiza um soldo existente"""
+    await bloquear_referencias_custo(session, exclusiva=True)
     db_soldo = await session.scalar(select(Soldo).where(Soldo.id == soldo_id))
 
     if not db_soldo:
@@ -302,20 +328,29 @@ async def update_soldo(soldo_id: int, soldo: SoldoUpdate, session: Session):
             excluir_id=soldo_id,
         )
 
+    referencias_antes = await fotografar_caches_custo(session)
+
     for key, value in update_data.items():
         setattr(db_soldo, key, value)
 
     await session.flush()
 
+    resultado: dict = {}
     if janela is not None:
-        await recalcular_custos_missoes(*janela, session, afeta_comiss=False)
+        resultado = await recalcular_custos_missoes(
+            *janela,
+            session,
+            user_id=current_user.id,
+            referencias_antes=referencias_antes,
+        )
 
     await session.commit()
     await session.refresh(db_soldo)
 
     return success_response(
         data=SoldoPublic.model_validate(db_soldo),
-        message='Soldo atualizado com sucesso',
+        message='Soldo atualizado com sucesso'
+        + mensagem_sem_referencia(resultado),
     )
 
 
@@ -323,8 +358,11 @@ async def update_soldo(soldo_id: int, soldo: SoldoUpdate, session: Session):
     '/{soldo_id}',
     response_model=ApiResponse[None],
 )
-async def delete_soldo(soldo_id: int, session: Session):
+async def delete_soldo(
+    soldo_id: int, session: Session, current_user: CurrentUser
+):
     """Deleta um registro de soldo"""
+    await bloquear_referencias_custo(session, exclusiva=True)
     db_soldo = await session.scalar(select(Soldo).where(Soldo.id == soldo_id))
 
     if not db_soldo:
@@ -363,13 +401,22 @@ async def delete_soldo(soldo_id: int, session: Session):
     del_inicio = db_soldo.data_inicio
     del_fim = db_soldo.data_fim
 
+    referencias_antes = await fotografar_caches_custo(session)
+
     await session.delete(db_soldo)
     await session.flush()
 
-    await recalcular_custos_missoes(
-        del_inicio, del_fim, session, afeta_comiss=False
+    resultado = await recalcular_custos_missoes(
+        del_inicio,
+        del_fim,
+        session,
+        user_id=current_user.id,
+        referencias_antes=referencias_antes,
     )
 
     await session.commit()
 
-    return success_response(message='Soldo deletado com sucesso')
+    return success_response(
+        message='Soldo deletado com sucesso'
+        + mensagem_sem_referencia(resultado)
+    )

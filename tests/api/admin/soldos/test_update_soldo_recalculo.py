@@ -7,6 +7,9 @@ da janela têm o cache `custos` materializado.
 O soldo destes testes é de `tb`, o único posto do seed sem soldo cadastrado
 (`tests/seed/soldos.py`) — assim a faixa pode ser esticada, encurtada e
 reaberta à vontade sem esbarrar na `ExcludeConstraint` de sobreposição.
+Os militares das missões também são `tb` e as datas ficam em 2026, quando
+as diárias do seed já valem: missão com falta de referência que já existia
+não é recalculada.
 """
 
 from datetime import date, datetime, time
@@ -23,8 +26,8 @@ from tests.factories import (
 
 pytestmark = pytest.mark.anyio
 
-VIGENCIA_INICIO = date(2024, 1, 1)
-VIGENCIA_FIM = date(2024, 6, 30)
+VIGENCIA_INICIO = date(2026, 1, 1)
+VIGENCIA_FIM = date(2026, 6, 30)
 
 
 @pytest.fixture
@@ -72,9 +75,7 @@ async def _missao(session, *, n_doc, user, ini, fim):
         )
     )
     session.add(
-        UserFragFactory(
-            frag_id=missao.id, user_id=user.id, sit='g', p_g=user.p_g
-        )
+        UserFragFactory(frag_id=missao.id, user_id=user.id, sit='g', p_g='tb')
     )
     await session.commit()
     await session.refresh(missao)
@@ -98,21 +99,21 @@ async def test_estender_data_fim_recalcula_so_a_janela(
         session,
         n_doc='7201',
         user=user,
-        ini=date(2024, 7, 10),
-        fim=date(2024, 7, 13),
+        ini=date(2026, 7, 10),
+        fim=date(2026, 7, 13),
     )
     fora = await _missao(
         session,
         n_doc='7202',
         user=user,
-        ini=date(2024, 2, 10),
-        fim=date(2024, 2, 13),
+        ini=date(2026, 2, 10),
+        fim=date(2026, 2, 13),
     )
 
     response = await client.put(
         f'/admin/soldos/{soldo_tb.id}',
         headers={'Authorization': f'Bearer {token_sistema}'},
-        json={'data_fim': '2024-07-31'},
+        json={'data_fim': '2026-07-31'},
     )
 
     assert response.status_code == HTTPStatus.OK
@@ -138,8 +139,8 @@ async def test_reabrir_vigencia_recalcula_ate_o_fim(
         session,
         n_doc='7203',
         user=user,
-        ini=date(2025, 9, 10),
-        fim=date(2025, 9, 13),
+        ini=date(2026, 9, 10),
+        fim=date(2026, 9, 13),
     )
 
     response = await client.put(
@@ -169,8 +170,8 @@ async def test_submit_sem_alteracao_nao_recalcula(
         session,
         n_doc='7204',
         user=user,
-        ini=date(2024, 2, 10),
-        fim=date(2024, 2, 13),
+        ini=date(2026, 2, 10),
+        fim=date(2026, 2, 13),
     )
 
     response = await client.put(
@@ -200,15 +201,15 @@ async def test_mudanca_de_valor_recalcula_a_vigencia_inteira(
         session,
         n_doc='7205',
         user=user,
-        ini=date(2024, 1, 5),
-        fim=date(2024, 1, 8),
+        ini=date(2026, 1, 5),
+        fim=date(2026, 1, 8),
     )
     fim_da_faixa = await _missao(
         session,
         n_doc='7206',
         user=user,
-        ini=date(2024, 6, 20),
-        fim=date(2024, 6, 23),
+        ini=date(2026, 6, 20),
+        fim=date(2026, 6, 23),
     )
 
     response = await client.put(

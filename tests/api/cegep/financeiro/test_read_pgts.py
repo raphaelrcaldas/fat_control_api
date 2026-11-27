@@ -20,6 +20,13 @@ from http import HTTPStatus
 
 import pytest
 
+from fcontrol_api.services.custos.cache_ref import carregar_caches_custo
+from fcontrol_api.services.missao import aplicar_custos_missao
+from tests.api.cegep.comiss.test_cache_v2_comiss import para_v1
+from tests.api.cegep.comiss.test_commission_regressions import (
+    commission,
+    mission,
+)
 from tests.factories import FragMisFactory, UserFragFactory
 
 pytestmark = pytest.mark.anyio
@@ -460,36 +467,83 @@ async def test_pagination_last_page(client, session, token, users):
 # ============================================================
 
 
-async def test_custo_missao_with_custos_jsonb(client, session, token, users):
-    """Testa que custos sao calculados corretamente a partir do JSONB."""
+async def test_custo_missao_v2_ok(client, session, token, users):
+    """Cache v2 íntegro: valores do cache e `situacao_custo='ok'`."""
     user, _ = users
-
-    custos_jsonb = {
-        'total_dias': 5,
-        'total_diarias': 4.5,
-        'acrec_desloc_missao': 95,
-        'totais_pg_sit': {
-            f'pg_{user.p_g}_sit_c': {
-                'total_valor': 1500.00,
-            }
-        },
-    }
-
-    await create_missao_with_user(
-        session, user, n_doc=1000, custos=custos_jsonb
-    )
+    m = await mission(session, [(user, 'cp', 'c')])
 
     response = await client.get(URL, headers=auth_header(token))
 
     assert response.status_code == HTTPStatus.OK
-    resp = response.json()
-    assert len(resp['data']) == 1
+    (item,) = response.json()['data']
+    missao = item['missao']
+    total = m.custos['totais']['cp|c']
+    assert missao['situacao_custo'] == 'ok'
+    assert missao['custo_inconsistente'] is False
+    assert missao['dias'] == total['dias'] == 2
+    assert missao['diarias'] == float(total['diarias'])
+    assert missao['valor_total'] == float(total['total'])
+    assert missao['qtd_ac'] == 0
+    (pernoite,) = missao['pernoites']
+    assert pernoite['custo']['subtotal'] == float(total['total'])
+    assert pernoite['custo']['vals']
 
-    missao = resp['data'][0]['missao']
-    assert missao['dias'] == 5
-    assert missao['diarias'] == 4.5
-    assert missao['valor_total'] == 1500.00
+
+async def test_custo_missao_v2_com_acrescimo_de_deslocamento(
+    client, session, token, users
+):
+    user, _ = users
+    m = await mission(session, [(user, 'cp', 'c')])
+    m.acrec_desloc = True
+    aplicar_custos_missao(
+        m, m.users, m.pernoites, await carregar_caches_custo(session)
+    )
+    await session.flush()
+
+    response = await client.get(URL, headers=auth_header(token))
+
+    assert response.status_code == HTTPStatus.OK
+    missao = response.json()['data'][0]['missao']
+    assert missao['situacao_custo'] == 'ok'
     assert missao['qtd_ac'] == 1
+    assert missao['valor_total'] == float(m.custos['totais']['cp|c']['total'])
+    assert m.custos['totais']['cp|c']['acrescimo_missao'] == '95.00'
+
+
+async def test_custo_missao_v1_viva_vira_formula_anterior(
+    client, session, token, users
+):
+    """Cache v1 de missão viva: valores antigos visíveis, com aviso."""
+    user, _ = users
+    m = await mission(session, [(user, 'cp', 'c')])
+    esperado = float(m.custos['totais']['cp|c']['total'])
+    m.custos = para_v1(m.custos)
+    await session.flush()
+
+    response = await client.get(URL, headers=auth_header(token))
+
+    assert response.status_code == HTTPStatus.OK
+    missao = response.json()['data'][0]['missao']
+    assert missao['situacao_custo'] == 'formula_anterior'
+    assert missao['custo_inconsistente'] is True
+    assert missao['valor_total'] == esperado
+    assert missao['dias'] == 2
+
+
+async def test_custo_missao_v1_congelada_e_ok(client, session, token, users):
+    """Missão de comissionamento fechado aceita o cache de antes da v2."""
+    user, _ = users
+    m = await mission(session, [(user, 'cp', 'c')])
+    m.custos = para_v1(m.custos)
+    await commission(session, user, status='fechado')
+    await session.flush()
+
+    response = await client.get(URL, headers=auth_header(token))
+
+    assert response.status_code == HTTPStatus.OK
+    missao = response.json()['data'][0]['missao']
+    assert missao['situacao_custo'] == 'ok'
+    assert missao['custo_inconsistente'] is False
 
 
 async def test_custo_missao_without_custos(client, session, token, users):
@@ -511,31 +565,20 @@ async def test_custo_missao_without_custos(client, session, token, users):
     assert missao['qtd_ac'] == 0
 
 
-async def test_custo_missao_no_acrec_desloc(client, session, token, users):
-    """Testa que missao sem acrescimo de deslocamento tem qtd_ac=0."""
-    user, _ = users
-
-    custos_jsonb = {
-        'total_dias': 3,
-        'total_diarias': 2.5,
-        'acrec_desloc_missao': 0,
-        'totais_pg_sit': {
-            f'pg_{user.p_g}_sit_c': {
-                'total_valor': 800.00,
-            }
-        },
-    }
-
-    await create_missao_with_user(
-        session, user, n_doc=1020, custos=custos_jsonb
-    )
+async def test_cada_linha_le_a_propria_combinacao(
+    client, session, token, users
+):
+    """Duas linhas da mesma missão: cada uma lê a própria combinação."""
+    u1, u2 = users
+    await mission(session, [(u1, 'cp', 'c'), (u2, 'cp', 'd')])
 
     response = await client.get(URL, headers=auth_header(token))
 
     assert response.status_code == HTTPStatus.OK
-    resp = response.json()
-    missao = resp['data'][0]['missao']
-    assert missao['qtd_ac'] == 0
+    dados = response.json()['data']
+    assert len(dados) == 2
+    assert {d['missao']['situacao_custo'] for d in dados} == {'ok'}
+    assert {d['user_mis']['sit'] for d in dados} == {'c', 'd'}
 
 
 # ============================================================

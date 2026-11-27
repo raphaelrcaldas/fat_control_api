@@ -4,6 +4,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from fcontrol_api.enums.posto_grad import PostoGradEnum
+from fcontrol_api.schemas.cegep.custos import SituacaoCusto
 from fcontrol_api.schemas.cidade import CidadeSchema
 from fcontrol_api.schemas.etiquetas import EtiquetaSchema
 from fcontrol_api.schemas.users import UserPublic
@@ -160,7 +161,6 @@ class FragMisSchema(BaseModel):
     pernoites: list[PernoiteFragMis]
     users: list[UserFragMis] = []
     etiquetas: list[EtiquetaSchema] = []
-    custos: Optional[dict] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -176,8 +176,9 @@ class FragMisEmbed(FragMisSchema):
     diarias: float = 0
     valor_total: float = 0
     qtd_ac: int = 0
-    # True quando o cache de custos não cobre o pg+sit lido (drift).
+    # True quando a situação do custo do pg+sit lido não é `ok`.
     custo_inconsistente: bool = False
+    situacao_custo: SituacaoCusto = 'ok'
 
 
 class MissaoLogOut(BaseModel):
@@ -195,9 +196,10 @@ class MissaoDetail(FragMisSchema):
     """FragMis com histórico de auditoria."""
 
     logs: list[MissaoLogOut] = []
-    # True quando o cache de custos não reflete os inputs atuais da
-    # missão (hash de integridade divergente — ver verificar_integridade).
+    # True quando o cache de custos não está `ok` frente aos dados atuais
+    # da missão (ver `custos.integridade.avaliar_cache`).
     custo_inconsistente: bool = False
+    situacao_custo: SituacaoCusto = 'ok'
 
 
 # ============ SIMULAÇÃO DE CUSTO (planejamento, sem persistência) ============
@@ -289,8 +291,5 @@ class SimulacaoOut(BaseModel):
     total_dias: int
     total_diarias: float
     acrec_desloc_missao: int
-    # True se alguma diária/soldo do extrato saiu 0 (vigência ausente na
-    # tabela de referência para a data simulada) — o front avisa o usuário.
-    valores_zerados: bool
     combinacoes: list[SimulacaoCombinacaoOut] = []
     pernoites: list[SimulacaoPernoiteOut] = []

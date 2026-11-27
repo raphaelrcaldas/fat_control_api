@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from fcontrol_api.database import get_session
 from fcontrol_api.models.cegep.missoes import FragMis, UserFrag
@@ -20,7 +21,9 @@ from fcontrol_api.security import (
     ensure_org_permission_or_owner,
     get_current_user,
 )
-from fcontrol_api.services.custos import custo_missao
+from fcontrol_api.services.custos import AvaliacaoCusto, custo_missao
+from fcontrol_api.services.custos.congelamento import missoes_congeladas
+from fcontrol_api.services.missao import avaliar_missao
 from fcontrol_api.utils.responses import paginated_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -61,6 +64,7 @@ async def get_pgto(
         .join(FragMis, (FragMis.id == UserFrag.frag_id))
         .join(User, (User.id == UserFrag.user_id))
         .where(FragMis.uae == active_org)
+        .options(selectinload(FragMis.users))
     )
 
     # Query para contagem
@@ -134,12 +138,25 @@ async def get_pgto(
     result = await session.execute(stmt)
     result: list[tuple[UserFrag, FragMis]] = result.all()
 
+    # Congelamento das missões da página numa query só; a avaliação do cache
+    # é por missão (várias linhas da página podem ser da mesma missão).
+    congeladas = await missoes_congeladas(
+        list({missao.id for _, missao in result}), session
+    )
+    avaliacoes: dict[int, AvaliacaoCusto] = {}
+
     items = []
     for usr_frg, missao in result:
+        if missao.id not in avaliacoes:
+            avaliacoes[missao.id] = await avaliar_missao(
+                missao, session, congelada=missao.id in congeladas
+            )
         mis_dict = FragMisSchema.model_validate(missao).model_dump(
             exclude={'users'}
         )
-        mis_dict = custo_missao(usr_frg.p_g, usr_frg.sit, mis_dict)
+        mis_dict = custo_missao(
+            usr_frg.p_g, usr_frg.sit, mis_dict, avaliacoes[missao.id]
+        )
 
         items.append(
             PagamentoItem(

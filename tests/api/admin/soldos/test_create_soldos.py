@@ -312,3 +312,29 @@ async def test_create_soldo_no_auto_close_different_pg(
 
     await session.refresh(soldo_cb)
     assert soldo_cb.data_fim is None
+
+
+async def test_create_soldo_um_dia_depois_do_inicio_vigente_400(
+    client, session, token_sistema
+):
+    """Começar no dia seguinte ao início do soldo aberto deixaria o
+    anterior com `data_fim == data_inicio` (viola a restrição da tabela):
+    é 400, não 500."""
+    aberto = await session.scalar(
+        select(Soldo).where(Soldo.pg == 'cb', Soldo.data_fim.is_(None))
+    )
+    assert aberto is not None
+    inicio = aberto.data_inicio
+
+    response = await client.post(
+        '/admin/soldos/',
+        headers={'Authorization': f'Bearer {token_sistema}'},
+        json={
+            'pg': 'cb',
+            'valor': 1100,
+            'data_inicio': (inicio + timedelta(days=1)).isoformat(),
+        },
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert 'antes do soldo vigente' in response.json()['message']

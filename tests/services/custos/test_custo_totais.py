@@ -1,119 +1,127 @@
-"""Testes de `custo_totais` — parte pura da leitura do JSONB.
+"""Testes de `totais_combinacao` — parte pura da leitura do cache v2.
 
 Existe para que o cache do comissionamento leia os agregados sem carregar
 e serializar a missão inteira. O risco que estes testes cobrem é os dois
 caminhos divergirem com o tempo: `custo_missao` é quem alimenta as telas,
-`custo_totais` é quem alimenta o dinheiro acumulado do comissionamento —
-os dois têm de concordar sempre.
+`totais_combinacao` é quem alimenta o dinheiro acumulado do comissionamento
+— os dois têm de concordar sempre.
 """
 
 import pytest
 
-from fcontrol_api.services.custos.leitura import custo_missao, custo_totais
+from fcontrol_api.services.custos.leitura import (
+    custo_missao,
+    totais_combinacao,
+)
+from tests.services.custos.helpers import avaliar, calcular, missao, pnt
 
 AGREGADOS = ('dias', 'diarias', 'valor_total')
+USERS = [('cp', 'c'), ('cb', 'g')]
 
-# JSONB de uma missão de 3 dias em grupo 1, com um comissionado e um
-# gratificado — o bastante para exercitar chave presente, chave ausente e
-# acréscimo de deslocamento.
-CUSTOS = {
-    'pernoite_1': {
-        'grupo_cid': 1,
-        'dias': 3,
-        'ac_desloc': 95,
-        'pg_cp_sit_c': {
-            'grupo_pg': 3,
-            'vals': [{'valor': 425.0, 'qtd': 3}],
-            'subtotal': 1275.0,
-        },
-    },
-    'totais_pg_sit': {
-        'pg_cp_sit_c': {'total_valor': 1275.0},
-        'pg_cb_sit_g': {'total_valor': 172.14},
-    },
-    'total_dias': 3,
-    'total_diarias': 3,
-    'acrec_desloc_missao': 95,
-}
+
+@pytest.fixture
+def pernoites():
+    return [pnt(1, '2026-10-10', '2026-10-13', acrec=True)]
+
+
+@pytest.fixture
+def custos(caches, pernoites):
+    return calcular(pernoites, USERS, acrec_desloc=True)
 
 
 @pytest.mark.parametrize(
     ('p_g', 'sit'),
     [
-        ('cp', 'c'),  # chave presente
-        ('cb', 'g'),  # outra chave presente
-        ('br', 'c'),  # chave ausente -> zerado + inconsistente
+        ('cp', 'c'),  # combinação presente
+        ('cb', 'g'),  # outra combinação presente
+        ('br', 'c'),  # ausente do cache -> zerado + inconsistente
     ],
 )
-def test_concorda_com_custo_missao_nos_agregados(p_g, sit):
-    """Os dois caminhos leem o mesmo JSONB e chegam ao mesmo total."""
-    mis = {
-        'id': 1,
-        'n_doc': '001',
-        'custos': CUSTOS,
-        'pernoites': [{'id': 1}],
-    }
+def test_concorda_com_custo_missao_nos_agregados(custos, pernoites, p_g, sit):
+    """Os dois caminhos leem o mesmo cache e chegam ao mesmo total."""
+    avaliacao = avaliar(custos, pernoites, USERS, acrec_desloc=True)
 
-    pela_missao = custo_missao(p_g, sit, mis)
-    pelos_totais = custo_totais(
-        p_g, sit, CUSTOS, tem_pernoites=True, missao_id=1, n_doc='001'
-    )
+    pela_missao = custo_missao(p_g, sit, missao(pernoites), avaliacao)
+    pelos_totais = totais_combinacao(avaliacao, p_g, sit)
 
     for campo in AGREGADOS:
         assert pelos_totais[campo] == pela_missao[campo]
-
-    assert pelos_totais['custo_inconsistente'] == pela_missao.get(
-        'custo_inconsistente', False
+    assert (
+        pelos_totais['custo_inconsistente']
+        == pela_missao['custo_inconsistente']
     )
+    assert pelos_totais['situacao_custo'] == pela_missao['situacao_custo']
+
+
+def test_tipos_e_valores_da_combinacao(custos, pernoites):
+    avaliacao = avaliar(custos, pernoites, USERS, acrec_desloc=True)
+
+    comissionado = totais_combinacao(avaliacao, 'cp', 'c')
+
+    assert comissionado == {
+        'dias': 3,
+        'diarias': 3.0,
+        'valor_total': 3 * 425 + 95 + 95,
+        'qtd_ac_missao': 1,
+        'custo_inconsistente': False,
+        'situacao_custo': 'ok',
+    }
+    assert isinstance(comissionado['diarias'], float)
+    assert isinstance(comissionado['valor_total'], float)
+
+
+def test_gratificacao_nao_conta_acrescimo_da_missao(custos, pernoites):
+    avaliacao = avaliar(custos, pernoites, USERS, acrec_desloc=True)
+
+    gratificado = totais_combinacao(avaliacao, 'cb', 'g')
+
+    assert gratificado['qtd_ac_missao'] == 0
+    assert gratificado['diarias'] == 0
 
 
 def test_cache_vazio_sem_pernoites_nao_sinaliza():
     """Missão sem pernoites não tem custo a materializar — é esperado."""
-    totais = custo_totais('cp', 'c', {}, tem_pernoites=False)
+    totais = totais_combinacao(avaliar({}, []), 'cp', 'c')
 
     assert totais['custo_inconsistente'] is False
+    assert totais['situacao_custo'] == 'ok'
     assert all(totais[c] == 0 for c in AGREGADOS)
+    assert totais['qtd_ac_missao'] == 0
 
 
-def test_cache_vazio_com_pernoites_sinaliza():
+@pytest.mark.parametrize('vazio', [{}, None])
+def test_cache_vazio_com_pernoites_sinaliza(vazio, pernoites):
     """Recálculo pendente: zera os valores e levanta a bandeira.
 
-    Regra de segurança do domínio — melhor sinalizar do que devolver
+    Regra de segurança do domínio: melhor sinalizar do que devolver
     dinheiro errado em silêncio.
     """
-    totais = custo_totais('cp', 'c', {}, tem_pernoites=True)
+    totais = totais_combinacao(avaliar(vazio, pernoites), 'cp', 'c')
 
     assert totais['custo_inconsistente'] is True
+    assert totais['situacao_custo'] == 'estrutura_invalida'
     assert all(totais[c] == 0 for c in AGREGADOS)
 
 
-def test_cache_none_com_pernoites_sinaliza():
-    totais = custo_totais('cp', 'c', None, tem_pernoites=True)
+def test_combinacao_ausente_zera_tudo(custos, pernoites):
+    """Combinação que o cache não tem: v2 não herda dias da missão."""
+    avaliacao = avaliar(custos, pernoites, USERS, acrec_desloc=True)
+
+    totais = totais_combinacao(avaliacao, 'br', 'c')
 
     assert totais['custo_inconsistente'] is True
+    assert all(totais[c] == 0 for c in AGREGADOS)
+    assert totais['qtd_ac_missao'] == 0
 
 
-def test_chave_pg_sit_ausente_zera_so_o_valor():
-    """Drift de pg+sit: `valor_total` zera, mas dias/diárias continuam.
-
-    `total_dias` e `total_diarias` são da missão, não da combinação — o
-    que se perde é o valor daquele militar.
-    """
-    totais = custo_totais('br', 'c', CUSTOS, tem_pernoites=True)
-
-    assert totais['custo_inconsistente'] is True
-    assert totais['valor_total'] == 0
-    assert totais['dias'] == 3
-    assert totais['diarias'] == 3
-
-
-def test_qtd_ac_conta_so_o_acrescimo_da_missao():
+def test_qtd_ac_missao_so_conta_o_acrescimo_da_missao(custos, pernoites):
     """O dos pernoites é somado por `custo_missao`, que os tem em mãos.
 
-    Aqui o JSONB traz acréscimo na missão E no pernoite: `custo_totais`
+    O cache traz acréscimo na missão E no pernoite: `totais_combinacao`
     conta 1, `custo_missao` conta 2.
     """
-    mis = {'id': 1, 'n_doc': '001', 'custos': CUSTOS, 'pernoites': [{'id': 1}]}
+    avaliacao = avaliar(custos, pernoites, USERS, acrec_desloc=True)
 
-    assert custo_totais('cp', 'c', CUSTOS, tem_pernoites=True)['qtd_ac'] == 1
-    assert custo_missao('cp', 'c', mis)['qtd_ac'] == 2
+    assert totais_combinacao(avaliacao, 'cp', 'c')['qtd_ac_missao'] == 1
+    mis = custo_missao('cp', 'c', missao(pernoites), avaliacao)
+    assert mis['qtd_ac'] == 2

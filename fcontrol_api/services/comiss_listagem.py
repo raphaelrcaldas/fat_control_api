@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from sqlalchemy import case, func
+from sqlalchemy import Boolean, Float, case, cast, func
 
 from fcontrol_api.models.cegep.comiss import Comissionamento
 from fcontrol_api.models.shared.posto_grad import PostoGrad
@@ -14,6 +14,28 @@ from fcontrol_api.schemas.cegep.comiss import ComissOrderBy
 # estimados do comparativo usam a referência fixa de 335, não a diária vigente
 # de cada militar. O comissDerivacoes.ts do FatBird é outro, com regra própria.
 DIARIA_MINIMA = 335
+
+
+# Número que o `CAST` para FLOAT sempre aceita (sem expoente nem estouro).
+_NUMERO_SEGURO = r'^-?[0-9]{1,15}(\.[0-9]+)?$'
+
+
+def numero_do_cache(chave: str):
+    """`cache_calc ->> chave` como FLOAT, ou NULL quando o valor não é um
+    número seguro.
+
+    O JSONB aceita qualquer texto no agregado; sem a guarda, um `abc`
+    derrubaria a listagem inteira com erro de `CAST`. A cláusula `CASE`
+    avalia o `CAST` só quando o padrão casa."""
+    texto = Comissionamento.cache_calc[chave].astext
+    return case((texto.op('~')(_NUMERO_SEGURO), cast(texto, Float)))
+
+
+def booleano_do_cache(chave: str):
+    """`cache_calc ->> chave` como BOOLEAN, ou NULL se não for `true` ou
+    `false`."""
+    texto = Comissionamento.cache_calc[chave].astext
+    return case((texto.in_(('true', 'false')), cast(texto, Boolean)))
 
 
 def ordenar_comiss(
@@ -43,7 +65,9 @@ def ordenar_comiss(
             for column in columns
         ]
     else:
-        cache = Comissionamento.cache_calc
+        # `vals_comp` é texto decimal no JSONB: `->>` e CAST para FLOAT
+        # ordenam numericamente; sem cache ou com valor que não é número, o
+        # `coalesce` vale zero.
         periodo = Comissionamento.dias_cumprir.isnot(None) & (
             Comissionamento.dias_cumprir != 0
         )
@@ -53,16 +77,16 @@ def ordenar_comiss(
             / DIARIA_MINIMA,
         )
         computado = case(
-            (periodo, func.coalesce(cache['dias_comp'].as_float(), 0)),
-            else_=func.coalesce(cache['vals_comp'].as_float(), 0)
+            (periodo, func.coalesce(numero_do_cache('dias_comp'), 0)),
+            else_=func.coalesce(numero_do_cache('vals_comp'), 0)
             / DIARIA_MINIMA,
         )
         columns = {
             'data_ab': Comissionamento.data_ab,
             'data_fc': Comissionamento.data_fc,
             'tipo': case((periodo, 1), else_=0),
-            'completude': func.coalesce(cache['completude'].as_float(), 0),
-            'modulo': func.coalesce(cache['modulo'].as_boolean(), False),
+            'completude': func.coalesce(numero_do_cache('completude'), 0),
+            'modulo': func.coalesce(booleano_do_cache('modulo'), False),
             'previsto': previsto,
             'computado': computado,
             'restante': previsto - computado,
