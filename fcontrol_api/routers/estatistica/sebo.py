@@ -1,8 +1,8 @@
 from datetime import date
 from http import HTTPStatus
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func as sql_func
 from sqlalchemy import select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from fcontrol_api.models.estatistica.etapa import Etapa, Missao, TripEtapa
 from fcontrol_api.models.instrucao.cartoes import Cartao
 from fcontrol_api.models.inteligencia.passaportes import Passaporte
 from fcontrol_api.models.seg_voo.crm import CrmCertificado
+from fcontrol_api.models.shared.funcoes import FuncaoPosicao
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.estatistica.sebo import (
@@ -22,12 +23,45 @@ from fcontrol_api.schemas.estatistica.sebo import (
 )
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import ActiveOrg
-from fcontrol_api.utils.params import parse_str_list
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 router = APIRouter(prefix='/sebo', tags=['estatistica'])
+
+Oper = Literal['in', 'op', 'ba', 'al']
+
+# Piloto que voou como OE-3 não soma no Pau de Sebo de piloto: a posição só
+# entra quando pedida explicitamente (`pos=O3`).
+POSICOES_FORA_POR_PADRAO = {'pil': frozenset({'O3'})}
+
+
+async def _posicoes_da_funcao(
+    session: AsyncSession, func: str, pos: list[str] | None
+) -> list[str] | None:
+    """Posições a bordo que somam horas, derivadas do catálogo da função.
+
+    Sem `pos`, todas as da função, menos as fora por padrão. Com
+    `pos`, só as pedidas, que precisam ser da função (422). Função sem
+    posições no catálogo (esporádica) não recorta etapas: devolve None.
+    """
+    catalogo = list(
+        await session.scalars(
+            select(FuncaoPosicao.cod).where(FuncaoPosicao.func_cod == func)
+        )
+    )
+    if pos:
+        alheias = sorted(set(pos) - set(catalogo))
+        if alheias:
+            raise HTTPException(
+                status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+                detail=(
+                    f'Posição fora da função {func}: {", ".join(alheias)}'
+                ),
+            )
+        return pos
+    fora = POSICOES_FORA_POR_PADRAO.get(func, frozenset())
+    return [cod for cod in catalogo if cod not in fora] or None
 
 
 @router.get(
@@ -39,13 +73,17 @@ async def list_sebo(
     session: Session,
     active_org: ActiveOrg,
     func: Annotated[str, Query()],
-    oper: Annotated[str | None, Query()] = None,
-    func_bordo: Annotated[str | None, Query()] = None,
+    oper: Annotated[list[Oper] | None, Query()] = None,
+    pos: Annotated[list[str] | None, Query()] = None,
     ano: Annotated[int | None, Query(ge=2020)] = None,
 ) -> ApiResponse[list[SeboTripOut]]:
-    """Dados agregados do Pau de Sebo por tripulante."""
-    oper_list = parse_str_list(oper, 'oper')
-    func_bordo_list = parse_str_list(func_bordo, 'func_bordo')
+    """Dados agregados do Pau de Sebo por tripulante.
+
+    As horas somam só as etapas voadas nas posições a bordo da função
+    (catálogo `funcoes_posicoes`); `pos` recorta essas posições e
+    `oper` filtra os tripulantes pela operacionalidade.
+    """
+    func_bordo_list = await _posicoes_da_funcao(session, func, pos)
     ref_ano = ano or date.today().year
     jan1 = date(ref_ano, 1, 1)
     dec31 = date(ref_ano, 12, 31)
@@ -151,8 +189,8 @@ async def list_sebo(
         )
     )
 
-    if oper_list:
-        query = query.where(Tripulante.oper.in_(oper_list))
+    if oper:
+        query = query.where(Tripulante.oper.in_(oper))
 
     rows = await session.execute(query)
     items = [

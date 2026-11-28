@@ -36,7 +36,9 @@ async def _tripulante(session, *, uae='11gt', oper='op'):
     return trip
 
 
-async def _voo(session, trip, *, data, arr, simulador=False, uae='11gt'):
+async def _voo(
+    session, trip, *, data, arr, simulador=False, uae='11gt', func_bordo='1P'
+):
     """Missão de uma etapa (decolagem 10:00) com o tripulante a bordo.
 
     `tvoo` é computado de dep/arr: 12:30 → 150 min.
@@ -67,18 +69,29 @@ async def _voo(session, trip, *, data, arr, simulador=False, uae='11gt'):
     await session.flush()
     session.add(
         TripEtapa(
-            etapa_id=etapa.id, func='pil', func_bordo='1P', trip_id=trip.id
+            etapa_id=etapa.id,
+            func='pil',
+            func_bordo=func_bordo,
+            trip_id=trip.id,
         )
     )
     await session.flush()
 
 
-async def _get(client, token, **params):
-    resp = await client.get(
+async def _resposta(client, token, **params):
+    return await client.get(
         URL, params={'func': 'pil', 'ano': ANO, **params}, headers=_auth(token)
     )
+
+
+async def _get(client, token, **params):
+    resp = await _resposta(client, token, **params)
     assert resp.status_code == HTTPStatus.OK
     return resp.json()['data']
+
+
+def _horas(itens, trip):
+    return {i['trip_id']: i['voo']['h_ano'] for i in itens}[trip.id]
 
 
 @pytest.fixture
@@ -143,30 +156,58 @@ async def test_so_tripulantes_da_org_ativa(client, session, token, frota):
     assert alheio.id not in ids
 
 
-async def test_func_bordo_filtra_horas_sem_tirar_o_tripulante(
+async def test_pos_filtra_horas_sem_tirar_o_tripulante(
     client, session, token, frota
 ):
-    """`func_bordo` recorta as etapas que somam, não quem aparece: a etapa
+    """`pos` recorta as etapas que somam, não quem aparece: a etapa
     voada como 1P não conta para `IN`, e o tripulante segue listado com
     0h."""
     trip = await _tripulante(session)
     await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
     await session.commit()
 
-    # Filtros de lista vão como array JSON (`parse_str_list`).
-    em_in = await _get(client, token, func_bordo='["IN"]')
-    em_1p = await _get(client, token, func_bordo='["1P"]')
+    assert _horas(await _get(client, token, pos='IN'), trip) == 0
+    assert _horas(await _get(client, token, pos='1P'), trip) == 150
 
-    assert {i['trip_id']: i['voo']['h_ano'] for i in em_in}[trip.id] == 0
-    assert {i['trip_id']: i['voo']['h_ano'] for i in em_1p}[trip.id] == 150
+
+async def test_piloto_como_o3_so_soma_quando_pedido(
+    client, session, token, frota
+):
+    """Sem `pos`, a API usa as posições da função pelo catálogo, menos o
+    O3 de piloto; `pos=O3` soma só ele."""
+    trip = await _tripulante(session)
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(
+        session, trip, data=date(ANO, 3, 11), arr=time(11, 0), func_bordo='O3'
+    )
+    await session.commit()
+
+    assert _horas(await _get(client, token), trip) == 150
+    assert _horas(await _get(client, token, pos='O3'), trip) == 60
+    assert _horas(await _get(client, token, pos=['1P', 'O3']), trip) == 210
+
+
+async def test_pos_de_outra_funcao_responde_422(client, token, frota):
+    resp = await _resposta(client, token, pos=['1P', 'MC'])
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'MC' in resp.json()['message']
 
 
 async def test_oper_filtra_tripulantes(client, session, token, frota):
     operacional = await _tripulante(session, oper='op')
     instrutor = await _tripulante(session, oper='in')
+    aluno = await _tripulante(session, oper='al')
     await session.commit()
 
-    ids = {i['trip_id'] for i in await _get(client, token, oper='["in"]')}
+    ids = {i['trip_id'] for i in await _get(client, token, oper=['in', 'al'])}
 
     assert instrutor.id in ids
+    assert aluno.id in ids
     assert operacional.id not in ids
+
+
+async def test_oper_invalido_responde_422(client, token, frota):
+    resp = await _resposta(client, token, oper='xx')
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
