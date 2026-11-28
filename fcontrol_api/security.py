@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import logging
 from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import Annotated
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Depends, HTTPException, Request
 from jwt import encode
 from pwdlib import PasswordHash
+from pwdlib.exceptions import HashVerificationError, UnknownHashError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
@@ -22,6 +24,7 @@ from fcontrol_api.services.auth import (
 from fcontrol_api.services.logs import log_user_action
 from fcontrol_api.settings import Settings
 
+logger = logging.getLogger(__name__)
 settings = Settings()
 pwd_context = PasswordHash.recommended()
 
@@ -33,7 +36,13 @@ def get_password_hash(password: str):
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    # Hash malformado ou de algoritmo desconhecido não pode virar 500 no
+    # login: trata como credencial inválida e registra para investigação.
+    try:
+        return pwd_context.verify(plain_password, hashed_password)
+    except (UnknownHashError, HashVerificationError):
+        logger.warning('Hash de senha inválido no banco; login recusado')
+        return False
 
 
 def verify_pkce_challenge(code_verifier: str, code_challenge: str) -> bool:
