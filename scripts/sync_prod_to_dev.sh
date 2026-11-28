@@ -85,7 +85,19 @@ PGPASSWORD="$PROD_PASS" podman exec --env PGPASSWORD "$CONTAINER_NAME" pg_dump \
     --exclude-schema='extensions' \
     --exclude-schema='pgbouncer' \
     --exclude-schema='_analytics' \
-    --exclude-table='auth.*' > "$BACKUP_FILE"
+    --exclude-table='auth.*' \
+    --exclude-extension='pgsodium' \
+    --exclude-extension='supabase_vault' \
+    --exclude-extension='pgjwt' \
+    --exclude-extension='pg_stat_statements' \
+    --exclude-extension='pgcrypto' \
+    --exclude-extension='uuid-ossp' \
+    --no-publications \
+    | awk '/^CREATE EVENT TRIGGER /{skip=1} !skip{print} skip && /;$/{skip=0}' \
+    > "$BACKUP_FILE"
+# As extensoes excluidas sao do Supabase ou ficam em schemas excluidos acima; a
+# aplicacao so usa btree_gist e unaccent. Os event triggers do Supabase chamam
+# funcoes de extensions.* e nao tem flag no pg_dump, por isso o awk.
 
 test -s "$BACKUP_FILE"
 
