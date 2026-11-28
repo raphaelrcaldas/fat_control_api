@@ -46,10 +46,14 @@ from fcontrol_api.services.comis import (
 )
 from fcontrol_api.services.custos import carregar_caches_custo, custo_missao
 from fcontrol_api.services.missao import (
+    NAMESPACE_LOCK_MISSAO,
+    NAMESPACE_LOCK_REFERENCIAS,
     aplicar_custos_missao,
     avaliar_missao,
+    bloquear_referencias_custo,
     recalcular_custos_missoes,
 )
+from tests.concorrencia import aguardar_lock, encerrar, pid
 from tests.factories import (
     ComissFactory,
     FragMisFactory,
@@ -167,9 +171,17 @@ async def recarregar(session, mid):
     )
 
 
-@pytest.mark.parametrize('overlap', ['duplicate', 'strict', 'half_boundary'])
+@pytest.mark.parametrize(
+    ('overlap', 'trecho'),
+    [
+        ('duplicate', 'Há pernoites duplicados'),
+        ('strict', 'Há pernoites duplicados'),
+        ('half_boundary', 'Meia diária em conflito'),
+    ],
+    ids=['duplicate', 'strict', 'half_boundary'],
+)
 async def test_rejects_duplicate_paid_coverage(
-    client, token, missao_base_payload, overlap
+    client, token, missao_base_payload, overlap, trecho
 ):
     body = deepcopy(missao_base_payload)
     first = body['pernoites'][0]
@@ -188,6 +200,7 @@ async def test_rejects_duplicate_paid_coverage(
         '/cegep/missoes/', json=body, headers=headers(token)
     )
     assert response.status_code == 400, response.text
+    assert trecho in response.json()['message']
 
 
 async def test_city_transition_without_half_daily_accepted(
@@ -212,9 +225,13 @@ async def test_city_transition_without_half_daily_accepted(
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.parametrize(('hours', 'status'), [(7, 400), (8, 200)])
+@pytest.mark.parametrize(
+    ('hours', 'status', 'trecho'),
+    [(7, 400, 'duração mínima de 8 horas'), (8, 200, None)],
+    ids=['7-400', '8-200'],
+)
 async def test_minimum_eight_hours(
-    client, token, missao_base_payload, hours, status
+    client, token, missao_base_payload, hours, status, trecho
 ):
     body = deepcopy(missao_base_payload)
     ini = date.fromisoformat(body['pernoites'][0]['data_ini'])
@@ -225,6 +242,8 @@ async def test_minimum_eight_hours(
         '/cegep/missoes/', json=body, headers=headers(token)
     )
     assert response.status_code == status, response.text
+    if trecho:
+        assert trecho in response.json()['message']
 
 
 async def test_same_day_commission_without_daily_counts_zero(session, users):
@@ -298,6 +317,9 @@ async def test_soldo_gap_in_mixed_mission_is_refused(
     with pytest.raises(HTTPException) as exc:
         await update_soldo(soldo_id, SoldoUpdate(data_fim=ini), session, user)
     assert exc.value.status_code == HTTPStatus.BAD_REQUEST
+    assert exc.value.detail.startswith(
+        'A alteração deixaria missões sem valor vigente:'
+    )
     assert commits == []
     await savepoint.rollback()
     soldo = await session.get(Soldo, soldo_id)
@@ -402,6 +424,9 @@ async def test_reference_changes_recalculate_future_mission(
     with pytest.raises(HTTPException) as exc:
         await alterar()
     assert exc.value.status_code == HTTPStatus.BAD_REQUEST
+    assert exc.value.detail.startswith(
+        'A alteração deixaria missões sem valor vigente:'
+    )
     assert commits == []
     await savepoint.rollback()
     mis = await recarregar(session, mid)
@@ -429,9 +454,16 @@ async def test_payment_reader_detects_hash_drift(
     assert result['missao']['custo_inconsistente'] is True
 
 
-@pytest.mark.parametrize('case', ['duplicate_day', 'half_boundary'])
+@pytest.mark.parametrize(
+    ('case', 'trecho'),
+    [
+        ('duplicate_day', 'Há pernoites duplicados'),
+        ('half_boundary', 'Meia diária em conflito'),
+    ],
+    ids=['duplicate_day', 'half_boundary'],
+)
 async def test_simulation_rejects_duplicated_paid_coverage(
-    client, token, case
+    client, token, case, trecho
 ):
     first = {
         'cidade_id': 3550308,
@@ -455,6 +487,7 @@ async def test_simulation_rejects_duplicated_paid_coverage(
         headers=headers(token),
     )
     assert response.status_code == 400, response.text
+    assert trecho in response.json()['message']
 
 
 @pytest.mark.parametrize('action', ['update', 'delete', 'reference'])
@@ -495,7 +528,7 @@ async def test_mission_writes_wait_for_commission_before_locking_mission(
     ):
         await bloquear_comissionamentos([cid], closing)
         actor = await editing.get(type(user), uid)
-        pid = await editing.scalar(text('SELECT pg_backend_pid()'))
+        pid_editing, pid_closing = await pid(editing), await pid(closing)
 
         async def write_mission():
             if action == 'update':
@@ -517,29 +550,28 @@ async def test_mission_writes_wait_for_commission_before_locking_mission(
                 )
                 await editing.commit()
 
-        task = asyncio.create_task(write_mission())
+        tasks = []
         try:
-            async with asyncio.timeout(10):
-                while not task.done():
-                    waiting = await observer.scalar(
-                        text(
-                            "SELECT wait_event_type = 'Lock' "
-                            'FROM pg_stat_activity WHERE pid = :pid'
-                        ),
-                        {'pid': pid},
-                    )
-                    if waiting:
-                        break
-                    await asyncio.sleep(0)
-            assert not task.done(), 'Escrita não esperou a comissão'
-            await closing.scalar(
-                select(FragMis.id)
-                .where(FragMis.id == mid)
-                .with_for_update(nowait=True)
-            )
+            tasks.append(task := asyncio.create_task(write_mission()))
+            try:
+                assert await aguardar_lock(
+                    observer,
+                    task,
+                    pid=pid_editing,
+                    bloqueador=pid_closing,
+                    tabela=Comissionamento.__table__.fullname,
+                ), 'Escrita não esperou a comissão'
+                await closing.scalar(
+                    select(FragMis.id)
+                    .where(FragMis.id == mid)
+                    .with_for_update(nowait=True)
+                )
+            finally:
+                await closing.rollback()
+                async with asyncio.timeout(15):
+                    await task
         finally:
-            await closing.rollback()
-            await task
+            await encerrar(tasks)
 
     async with AsyncSession(engine) as check:
         result = await check.get(FragMis, mid)
@@ -601,12 +633,12 @@ async def test_concurrent_writers_refresh_participants_after_wait(
         # handlers ignored it and captured stale participants.
         await first.execute(
             text('SELECT pg_advisory_xact_lock(:namespace, :mid)'),
-            {'namespace': 0x43454745, 'mid': mid},
+            {'namespace': NAMESPACE_LOCK_MISSAO, 'mid': mid},
         )
         await bloquear_comissionamentos([commissions[0].id], first)
         actor = await first.get(User, people[0].id)
         actor_b = await second.get(User, people[0].id)
-        pid = await second.scalar(text('SELECT pg_backend_pid()'))
+        pid_first, pid_second = await pid(first), await pid(second)
 
         async def write_second():
             if action == 'update':
@@ -621,25 +653,26 @@ async def test_concurrent_writers_refresh_participants_after_wait(
                 )
                 await second.commit()
 
-        task = asyncio.create_task(write_second())
+        tasks = []
         try:
-            async with asyncio.timeout(10):
-                while not task.done():
-                    if await observer.scalar(
-                        text(
-                            "SELECT wait_event_type = 'Lock' "
-                            'FROM pg_stat_activity '
-                            'WHERE pid = :pid'
-                        ),
-                        {'pid': pid},
-                    ):
-                        break
-                    await asyncio.sleep(0)
-            assert not task.done(), 'Escritor não serializou os inputs'
-            await create_or_update_missao(middle, first, actor, '11gt')
+            tasks.append(task := asyncio.create_task(write_second()))
+            try:
+                # O lock certo é o da missão, antes de ler os inputs; esperar
+                # a comissão depois de lê-los também seria "alguma espera".
+                assert await aguardar_lock(
+                    observer,
+                    task,
+                    pid=pid_second,
+                    bloqueador=pid_first,
+                    advisory=(NAMESPACE_LOCK_MISSAO, mid),
+                ), 'Escritor não serializou os inputs'
+                await create_or_update_missao(middle, first, actor, '11gt')
+            finally:
+                await first.rollback()
+                async with asyncio.timeout(15):
+                    await task
         finally:
-            await first.rollback()
-            await task
+            await encerrar(tasks)
     async with AsyncSession(engine) as check:
         c2 = await check.get(Comissionamento, commissions[1].id)
         if action == 'soldo':
@@ -681,10 +714,7 @@ async def test_new_mission_waits_for_reference_update(isolated_concurrency):
         AsyncSession(engine, expire_on_commit=False) as creating,
         AsyncSession(engine) as observer,
     ):
-        await reference.execute(
-            text('SELECT pg_advisory_xact_lock(:namespace, 0)'),
-            {'namespace': 0x43454752},
-        )
+        await bloquear_referencias_custo(reference, exclusiva=True)
         ref = await reference.scalar(
             select(DiariaValor).where(
                 DiariaValor.grupo_pg == 3,
@@ -693,33 +723,34 @@ async def test_new_mission_waits_for_reference_update(isolated_concurrency):
             )
         )
         actor = await creating.get(User, user.id)
-        pid = await creating.scalar(text('SELECT pg_backend_pid()'))
-        task = asyncio.create_task(
-            create_or_update_missao(payload, creating, actor, '11gt')
-        )
+        pid_creating, pid_reference = await pid(creating), await pid(reference)
+        tasks = []
         try:
-            async with asyncio.timeout(10):
-                while not task.done():
-                    if await observer.scalar(
-                        text(
-                            "SELECT wait_event_type = 'Lock' "
-                            'FROM pg_stat_activity '
-                            'WHERE pid = :pid'
-                        ),
-                        {'pid': pid},
-                    ):
-                        break
-                    await asyncio.sleep(0)
-            assert not task.done(), 'Missão usou tarifas antes do commit'
-            await update_diaria_valor(
-                ref.id,
-                DiariaValorUpdate(valor=Decimal('426')),
-                reference,
-                actor,
+            tasks.append(
+                task := asyncio.create_task(
+                    create_or_update_missao(payload, creating, actor, '11gt')
+                )
             )
+            try:
+                assert await aguardar_lock(
+                    observer,
+                    task,
+                    pid=pid_creating,
+                    bloqueador=pid_reference,
+                    advisory=(NAMESPACE_LOCK_REFERENCIAS, 0),
+                ), 'Missão usou tarifas antes do commit'
+                await update_diaria_valor(
+                    ref.id,
+                    DiariaValorUpdate(valor=Decimal('426')),
+                    reference,
+                    actor,
+                )
+            finally:
+                await reference.rollback()
+                async with asyncio.timeout(15):
+                    await task
         finally:
-            await reference.rollback()
-            await task
+            await encerrar(tasks)
     async with AsyncSession(engine) as check:
         nova = await check.scalar(
             select(FragMis).where(FragMis.desc == payload.desc)

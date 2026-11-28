@@ -11,7 +11,7 @@ from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 
 import pytest
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.models.cegep.comiss import Comissionamento
@@ -37,6 +37,8 @@ from fcontrol_api.schemas.cidade import CidadeSchema
 from fcontrol_api.schemas.users import UserPublic
 from fcontrol_api.services.comis import bloquear_comissionamentos
 from fcontrol_api.services.custos.formato import CacheMissaoV2
+from fcontrol_api.services.missao import NAMESPACE_LOCK_MILITAR
+from tests.concorrencia import aguardar_lock, encerrar, pid
 from tests.factories import (
     ComissFactory,
     FragMisFactory,
@@ -45,6 +47,8 @@ from tests.factories import (
 )
 
 pytestmark = pytest.mark.anyio
+
+COMISS = Comissionamento.__table__.fullname
 
 
 def auth(token):
@@ -501,37 +505,6 @@ def _payload(n_doc, participantes, ini, fim):
     )
 
 
-async def _bloqueado_por(observer, bloqueado, bloqueador, task):
-    """True assim que `bloqueador` bloqueia `bloqueado`; False se a tarefa
-    terminou antes.
-
-    O observador encerra a transação a cada leitura: o PostgreSQL congela as
-    estatísticas por transação e, sem isso, a espera nunca apareceria
-    (`docs/ai/notes/backend-armadilhas.md`).
-    """
-    async with asyncio.timeout(10):
-        while not task.done():
-            await observer.rollback()
-            if await observer.scalar(
-                text('SELECT :bloqueador = ANY(pg_blocking_pids(:bloqueado))'),
-                {'bloqueador': bloqueador, 'bloqueado': bloqueado},
-            ):
-                return True
-            await asyncio.sleep(0.02)
-    return False
-
-
-async def _encerrar(tarefas):
-    """Cancela e espera as tarefas antes de fechar as sessões delas."""
-    for tarefa in tarefas:
-        tarefa.cancel()
-    await asyncio.gather(*tarefas, return_exceptions=True)
-
-
-async def _pid(session):
-    return await session.scalar(text('SELECT pg_backend_pid()'))
-
-
 async def _gravar(payload, session, user_id):
     """O que o `get_session` faz: reverte a transação se o handler falha."""
     ator = await session.get(User, user_id)
@@ -589,18 +562,23 @@ async def test_cc1_conjunto_travado(session):
             AsyncSession(engine) as observer,
         ):
             try:
-                pid_gravador = await _pid(gravador)
-                pid_holder = await _pid(holder)
-                pid_outro = await _pid(outro)
+                pid_gravador = await pid(gravador)
+                pid_holder = await pid(holder)
+                pid_outro = await pid(outro)
 
                 # H segura Y: a gravação calcula o conjunto {Y} e espera.
                 await bloquear_comissionamentos([ids[1]], holder)
-                escrita = asyncio.create_task(
-                    _gravar(payload, gravador, uids[0])
+                tasks.append(
+                    escrita := asyncio.create_task(
+                        _gravar(payload, gravador, uids[0])
+                    )
                 )
-                tasks.append(escrita)
-                assert await _bloqueado_por(
-                    observer, pid_gravador, pid_holder, escrita
+                assert await aguardar_lock(
+                    observer,
+                    escrita,
+                    pid=pid_gravador,
+                    bloqueador=pid_holder,
+                    tabela=COMISS,
                 ), 'A gravação não esperou a comissão Y'
 
                 # Durante a espera, X passa a cobrir a missão do
@@ -614,24 +592,29 @@ async def test_cc1_conjunto_travado(session):
                 # Com o protocolo antigo, a gravação pediria X e esperaria
                 # o terceiro; com o conjunto travado ela termina sozinha
                 # em 409.
-                await _bloqueado_por(
-                    observer, pid_gravador, pid_outro, escrita
-                )
+                assert not await aguardar_lock(
+                    observer,
+                    escrita,
+                    pid=pid_gravador,
+                    bloqueador=pid_outro,
+                    tabela=COMISS,
+                ), 'A gravação pediu X segurando Y'
 
                 # O terceiro segue a ordem (X, depois Y): se a gravação
                 # ainda segurasse Y e esperasse X, este pedido fecharia o
                 # ciclo.
-                fecha_ciclo = asyncio.create_task(
-                    bloquear_comissionamentos([ids[1]], outro)
+                tasks.append(
+                    fecha_ciclo := asyncio.create_task(
+                        bloquear_comissionamentos([ids[1]], outro)
+                    )
                 )
-                tasks.append(fecha_ciclo)
                 async with asyncio.timeout(15):
                     resultado = await asyncio.gather(
                         escrita, fecha_ciclo, return_exceptions=True
                     )
                 await outro.commit()
             finally:
-                await _encerrar(tasks)
+                await encerrar(tasks)
 
         erro_escrita, erro_ciclo = resultado
         assert erro_ciclo is None, f'ciclo de locks: {erro_ciclo!r}'
@@ -679,7 +662,7 @@ async def test_cc3_missoes_sobrepostas_serializadas(session):
             AsyncSession(engine) as observer,
         ):
             try:
-                pid1, pid2 = await _pid(s1), await _pid(s2)
+                pid1, pid2 = await pid(s1), await pid(s2)
                 chegou_ao_commit = asyncio.Event()
                 liberar_commit = asyncio.Event()
                 commit_original = s1.commit
@@ -690,20 +673,28 @@ async def test_cc3_missoes_sobrepostas_serializadas(session):
                     await commit_original()
 
                 s1.commit = commit_retido
-                t1 = asyncio.create_task(_gravar(primeira, s1, uid))
-                tasks.append(t1)
+                tasks.append(
+                    t1 := asyncio.create_task(_gravar(primeira, s1, uid))
+                )
                 async with asyncio.timeout(10):
                     await chegou_ao_commit.wait()
 
-                t2 = asyncio.create_task(_gravar(segunda, s2, uid))
-                tasks.append(t2)
-                bloqueada = await _bloqueado_por(observer, pid2, pid1, t2)
+                tasks.append(
+                    t2 := asyncio.create_task(_gravar(segunda, s2, uid))
+                )
+                bloqueada = await aguardar_lock(
+                    observer,
+                    t2,
+                    pid=pid2,
+                    bloqueador=pid1,
+                    advisory=(NAMESPACE_LOCK_MILITAR, uid),
+                )
                 liberar_commit.set()
                 resultado = await asyncio.wait_for(
                     asyncio.gather(t1, t2, return_exceptions=True), 15
                 )
             finally:
-                await _encerrar(tasks)
+                await encerrar(tasks)
         assert bloqueada, 'A segunda gravação não esperou o militar'
 
         r1, r2 = resultado
@@ -789,8 +780,8 @@ async def test_fechamento_concorrente_congela_missao(session, acao):
             AsyncSession(engine) as observer,
         ):
             try:
-                pid_fechador = await _pid(fechador)
-                pid_gravador = await _pid(gravador)
+                pid_fechador = await pid(fechador)
+                pid_gravador = await pid(gravador)
 
                 # F trava a comissão e a fecha, sem confirmar ainda.
                 await bloquear_comissionamentos([cid], fechador)
@@ -802,10 +793,13 @@ async def test_fechamento_concorrente_congela_missao(session, acao):
                     escrita = _gravar(edicao, gravador, uid)
                 else:
                     escrita = _excluir(mid, gravador, uid)
-                tarefa = asyncio.create_task(escrita)
-                tasks.append(tarefa)
-                assert await _bloqueado_por(
-                    observer, pid_gravador, pid_fechador, tarefa
+                tasks.append(tarefa := asyncio.create_task(escrita))
+                assert await aguardar_lock(
+                    observer,
+                    tarefa,
+                    pid=pid_gravador,
+                    bloqueador=pid_fechador,
+                    tabela=COMISS,
                 ), 'A gravação não esperou a comissão'
 
                 await fechador.commit()
@@ -814,7 +808,7 @@ async def test_fechamento_concorrente_congela_missao(session, acao):
                         tarefa, return_exceptions=True
                     )
             finally:
-                await _encerrar(tasks)
+                await encerrar(tasks)
 
         (erro,) = resultado
         assert getattr(erro, 'status_code', None) == HTTPStatus.CONFLICT, repr(

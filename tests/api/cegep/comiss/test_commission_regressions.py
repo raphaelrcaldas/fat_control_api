@@ -29,10 +29,12 @@ from fcontrol_api.services.comis import (
 )
 from fcontrol_api.services.custos import carregar_caches_custo
 from fcontrol_api.services.missao import (
+    NAMESPACE_LOCK_MISSAO,
     aplicar_custos_missao,
     avaliar_missao,
     bloquear_missoes,
 )
+from tests.concorrencia import aguardar_lock, encerrar
 from tests.factories import (
     ComissFactory,
     FragMisFactory,
@@ -114,6 +116,8 @@ async def test_financial_target_not_rounded_for_closure(
         f'/cegep/comiss/{c.id}', json=body, headers=auth(token)
     )
     assert r.status_code == 400, r.text
+    # A meta de R$ 425,15 por lado não é arredondada: faltam R$ 0,30.
+    assert 'faltam R$ 0,30' in r.json()['message']
 
 
 async def test_valid_unpaid_mission_does_not_block_completed_commission(
@@ -176,6 +180,8 @@ async def test_missing_cost_key_signals_all_readers_and_blocks_closure(
         f'/cegep/comiss/{c.id}', json=body, headers=auth(token)
     )
     assert r.status_code == 400, r.text
+    # A completude também falha (0%); o assert é a recusa pelo custo.
+    assert 'custo estrutura_invalida' in r.json()['message']
 
 
 async def test_hash_drift_blocks_closure_without_recalculating_source(
@@ -192,6 +198,7 @@ async def test_hash_drift_blocks_closure_without_recalculating_source(
         f'/cegep/comiss/{c.id}', json=body, headers=auth(token)
     )
     assert r.status_code == 400, r.text
+    assert 'custo dados_alterados' in r.json()['message']
     assert m.custos == old_costs
 
 
@@ -265,9 +272,16 @@ async def test_delete_orphan_removes_mission_and_children(
     )
 
 
-@pytest.mark.parametrize('change', ['user_id', 'id'])
+@pytest.mark.parametrize(
+    ('change', 'trecho'),
+    [
+        ('user_id', 'titular do comissionamento não pode ser alterado'),
+        ('id', 'ID do payload diverge'),
+    ],
+    ids=['user_id', 'id'],
+)
 async def test_update_rejects_identity_change(
-    client, session, users, token, change
+    client, session, users, token, change, trecho
 ):
     u, other = users
     c = await commission(session, u)
@@ -277,6 +291,7 @@ async def test_update_rejects_identity_change(
         f'/cegep/comiss/{c.id}', json=body, headers=auth(token)
     )
     assert r.status_code == 400, r.text
+    assert trecho in r.json()['message']
 
 
 @pytest.mark.parametrize(
@@ -319,9 +334,16 @@ async def test_legacy_invalid_record_remains_readable(
         assert r.status_code == 200, r.text
 
 
-@pytest.mark.parametrize('status', ['aberto', 'fechado'])
+@pytest.mark.parametrize(
+    ('status', 'trecho'),
+    [
+        ('aberto', 'Já existe um comissionamento aberto'),
+        ('fechado', 'Comissionamento em conflito de datas'),
+    ],
+    ids=['aberto', 'fechado'],
+)
 async def test_global_benefit_conflict_hides_other_org_details(
-    client, session, users, token, status
+    client, session, users, token, status, trecho
 ):
     u, _ = users
     c = await commission(session, u, uae='1gt', status=status)
@@ -330,13 +352,21 @@ async def test_global_benefit_conflict_hides_other_org_details(
     body['status'] = 'aberto'
     r = await client.post('/cegep/comiss/', json=body, headers=auth(token))
     assert r.status_code == 400, r.text
+    assert r.json()['message'].startswith(trecho)
     assert '1gt' not in r.text
     assert c.doc_prop not in r.text
 
 
-@pytest.mark.parametrize('operation', ['reopen', 'period'])
+@pytest.mark.parametrize(
+    ('operation', 'trecho'),
+    [
+        ('reopen', 'Já existe um comissionamento aberto'),
+        ('period', 'Comissionamento em conflito de datas'),
+    ],
+    ids=['reopen', 'period'],
+)
 async def test_global_benefit_conflict_also_blocks_update(
-    client, session, users, token, operation
+    client, session, users, token, operation, trecho
 ):
     u, _ = users
     local = await commission(
@@ -359,24 +389,27 @@ async def test_global_benefit_conflict_also_blocks_update(
         f'/cegep/comiss/{local.id}', json=body, headers=auth(token)
     )
     assert r.status_code == 400, r.text
+    assert r.json()['message'].startswith(trecho)
     assert '1gt' not in r.text
     assert remote.doc_prop not in r.text
 
 
-async def wait_for_database_lock(observer, pid, task):
-    async with asyncio.timeout(10):
-        while not task.done():
-            waiting = await observer.scalar(
-                text(
-                    "SELECT wait_event_type = 'Lock' FROM pg_stat_activity "
-                    'WHERE pid = :pid'
-                ),
-                {'pid': pid},
-            )
-            if waiting:
-                return
-            await asyncio.sleep(0)
-    assert not task.done(), 'A segunda transação não esperou o lock'
+COMISS = Comissionamento.__table__.fullname
+USERS = User.__table__.fullname
+
+
+async def wait_for_database_lock(observer, pid, task, holder, **recurso):
+    """`pid` espera `holder` no recurso pedido (ver `aguardar_lock`).
+
+    Na falha, cancela a tarefa antes do assert: uma tarefa órfã mantém a
+    transação aberta e o `cleanup_committed` do teste espera por ela.
+    """
+    if not await aguardar_lock(
+        observer, task, pid=pid, bloqueador=holder, **recurso
+    ):
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        pytest.fail('A segunda transação não esperou o lock esperado')
 
 
 async def cleanup_committed(session, user_ids):
@@ -436,14 +469,23 @@ async def test_preloaded_refresh_after_lock_preserves_pending_fields(session):
             ca.dias_cumprir = 10
             await a.flush()
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
             cb.doc_aut = 'PENDING'
-            task = asyncio.create_task(recalcular_cache_de(cb, b))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
+                tasks.append(
+                    task := asyncio.create_task(recalcular_cache_de(cb, b))
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer, pid, task, holder, tabela=COMISS
+                    )
+                finally:
+                    await a.commit()
+                await task
+                await b.commit()
             finally:
-                await a.commit()
-            await task
-            await b.commit()
+                await encerrar(tasks)
         async with AsyncSession(engine) as check:
             stored = await check.get(Comissionamento, cid)
             assert stored.data_fc == date(2026, 10, 5)
@@ -488,14 +530,27 @@ async def test_concurrent_deletions_reload_surviving_participants(
             ub = await b.get(User, uids[1])
             await bloquear_missoes([mid], a)
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
-            task = asyncio.create_task(
-                delete_cmto(ids[1], b, '11gt', ub, True)
-            )
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
+                tasks.append(
+                    task := asyncio.create_task(
+                        delete_cmto(ids[1], b, '11gt', ub, True)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer,
+                        pid,
+                        task,
+                        holder,
+                        advisory=(NAMESPACE_LOCK_MISSAO, mid),
+                    )
+                finally:
+                    await delete_cmto(ids[0], a, '11gt', ua, True)
+                await task
             finally:
-                await delete_cmto(ids[0], a, '11gt', ua, True)
-            await task
+                await encerrar(tasks)
         async with AsyncSession(engine) as check:
             stored = await reload_mission(check, mid)
             assert [(u.user_id, u.sit) for u in stored.users] == [
@@ -520,73 +575,121 @@ async def test_concurrent_aggregation_serializes_before_read(
         c = await commission(setup, user)
         cid, uid = c.id, user.id
         await setup.commit()
-    async with (
-        AsyncSession(engine, expire_on_commit=False) as a,
-        AsyncSession(engine, expire_on_commit=False) as b,
-        AsyncSession(engine) as observer,
-    ):
-        ca = await a.get(Comissionamento, cid)
-        cb = await b.get(Comissionamento, cid)
-        ua = await a.get(type(user), uid)
-        ub = await b.get(type(user), uid)
-        await mission(a, [(ua, 'cp', 'c')])
-        await mission(b, [(ub, 'cp', 'c')], ini=date(2026, 10, 20))
-        await recalcular_cache_de(ca, a)
-        pid = await b.scalar(text('SELECT pg_backend_pid()'))
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as a,
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine) as observer,
+        ):
+            ca = await a.get(Comissionamento, cid)
+            cb = await b.get(Comissionamento, cid)
+            ua = await a.get(type(user), uid)
+            ub = await b.get(type(user), uid)
+            await mission(a, [(ua, 'cp', 'c')])
+            await mission(b, [(ub, 'cp', 'c')], ini=date(2026, 10, 20))
+            await recalcular_cache_de(ca, a)
+            pid = await b.scalar(text('SELECT pg_backend_pid()'))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
 
-        async def recalculate_b():
-            if preloaded:
-                await recalcular_cache_de(cb, b)
-            else:
-                await recalcular_cache_comiss(cid, b)
-            await b.commit()
+            async def recalculate_b():
+                if preloaded:
+                    await recalcular_cache_de(cb, b)
+                else:
+                    await recalcular_cache_comiss(cid, b)
+                await b.commit()
 
-        task = asyncio.create_task(recalculate_b())
-        try:
-            await wait_for_database_lock(observer, pid, task)
-        finally:
-            await a.commit()
-        await task
-    async with AsyncSession(engine) as check:
-        stored = await check.get(Comissionamento, cid)
-        assert stored.cache_calc['missoes_count'] == 2
-        assert stored.cache_calc['vals_comp'] == '1700.00'
-        await cleanup_committed(check, [uid])
+            tasks = []
+            try:
+                tasks.append(task := asyncio.create_task(recalculate_b()))
+                try:
+                    await wait_for_database_lock(
+                        observer, pid, task, holder, tabela=COMISS
+                    )
+                finally:
+                    await a.commit()
+                await task
+            finally:
+                await encerrar(tasks)
+        async with AsyncSession(engine) as check:
+            stored = await check.get(Comissionamento, cid)
+            assert stored.cache_calc['missoes_count'] == 2
+            assert stored.cache_calc['vals_comp'] == '1700.00'
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, [uid])
 
 
 async def test_concurrent_creations_share_global_user_lock(session):
+    """Duas criações do mesmo militar em organizações diferentes.
+
+    As duas passam pelo `create_cmto`: a primeira segura o commit depois de
+    pegar o lock do militar (o de produção, `bloquear_militar_comiss`); a
+    segunda precisa esperar esse lock de linha em `users` e, ao seguir,
+    enxergar o comissionamento confirmado.
+    """
     engine = session.bind.engine
     async with AsyncSession(engine, expire_on_commit=False) as setup:
         user = UserFactory()
         setup.add(user)
         await setup.commit()
         uid = user.id
-    async with (
-        AsyncSession(engine, expire_on_commit=False) as a,
-        AsyncSession(engine, expire_on_commit=False) as b,
-        AsyncSession(engine) as observer,
-    ):
-        ub = await b.get(type(user), uid)
-        body = ComissSchema.model_validate(ComissFactory(user_id=uid))
-        # Primeira transação segura o lock do militar enquanto cria.
-        await a.scalar(
-            select(type(user).id).where(type(user).id == uid).with_for_update()
-        )
-        ca = ComissFactory(user_id=uid, uae='1gt')
-        a.add(ca)
-        await a.flush()
-        pid = await b.scalar(text('SELECT pg_backend_pid()'))
-        task = asyncio.create_task(create_cmto(b, ub, '11gt', body))
-        try:
-            await wait_for_database_lock(observer, pid, task)
-        finally:
-            await a.commit()
-        with pytest.raises(HTTPException) as raised:
-            await task
-        assert raised.value.status_code == 400
-        await b.rollback()
-    async with AsyncSession(engine) as cleanup:
-        await cleanup_committed(cleanup, [uid])
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as a,
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine) as observer,
+        ):
+            ua = await a.get(User, uid)
+            ub = await b.get(User, uid)
+            body_a = ComissSchema.model_validate(
+                ComissFactory(user_id=uid, uae='1gt')
+            )
+            body_b = ComissSchema.model_validate(ComissFactory(user_id=uid))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            pid = await b.scalar(text('SELECT pg_backend_pid()'))
+            chegou, liberar = asyncio.Event(), asyncio.Event()
+            commit_original = a.commit
+
+            async def commit_retido():
+                chegou.set()
+                await liberar.wait()
+                await commit_original()
+
+            a.commit = commit_retido
+            tasks = []
+            try:
+                tasks.append(
+                    first := asyncio.create_task(
+                        create_cmto(a, ua, '1gt', body_a)
+                    )
+                )
+                try:
+                    async with asyncio.timeout(10):
+                        await chegou.wait()
+                    tasks.append(
+                        second := asyncio.create_task(
+                            create_cmto(b, ub, '11gt', body_b)
+                        )
+                    )
+                    await wait_for_database_lock(
+                        observer, pid, second, holder, tabela=USERS
+                    )
+                finally:
+                    liberar.set()
+                    await first
+                    await asyncio.gather(*tasks[1:], return_exceptions=True)
+            finally:
+                await encerrar(tasks)
+            with pytest.raises(HTTPException) as raised:
+                await second
+            assert raised.value.status_code == 400
+            assert raised.value.detail == (
+                'Já existe um comissionamento aberto para este usuário.'
+            )
+            await b.rollback()
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, [uid])
 
 
 async def test_user_benefit_lock_allows_mission_foreign_key_insert(session):
@@ -639,13 +742,24 @@ async def test_preloaded_update_after_concurrent_delete_returns_not_found(
             ub = await b.get(User, uid)
             await bloquear_militar_comiss(uid, a)
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
-            task = asyncio.create_task(update_cmto(cid, b, ub, '11gt', body))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
+                tasks.append(
+                    task := asyncio.create_task(
+                        update_cmto(cid, b, ub, '11gt', body)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer, pid, task, holder, tabela=USERS
+                    )
+                finally:
+                    await delete_cmto(cid, a, '11gt', ua, True)
+                with pytest.raises(HTTPException) as raised:
+                    await task
             finally:
-                await delete_cmto(cid, a, '11gt', ua, True)
-            with pytest.raises(HTTPException) as raised:
-                await task
+                await encerrar(tasks)
             assert raised.value.status_code == 404
             await b.rollback()
     finally:

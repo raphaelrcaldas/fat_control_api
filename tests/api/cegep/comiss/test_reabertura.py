@@ -17,7 +17,10 @@ from fcontrol_api.models.shared.users import User
 from fcontrol_api.routers.cegep.comiss import update_cmto
 from fcontrol_api.schemas.cegep.comiss import ComissSchema
 from fcontrol_api.services.comis import bloquear_comissionamentos
-from fcontrol_api.services.missao import bloquear_missoes
+from fcontrol_api.services.missao import (
+    NAMESPACE_LOCK_MISSAO,
+    bloquear_missoes,
+)
 from tests.api.admin.test_tarifa_cache_v2 import (
     FECHAMENTO,
     FIM,
@@ -37,6 +40,7 @@ from tests.api.cegep.comiss.test_commission_regressions import (
     mission,
     wait_for_database_lock,
 )
+from tests.concorrencia import encerrar
 from tests.factories import UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -236,18 +240,31 @@ async def test_reabrir_trava_missoes_antes_do_comissionamento(session):
             })
             await bloquear_missoes([mid], a)
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
-            task = asyncio.create_task(
-                update_cmto(cid, b, ub, '11gt', payload)
-            )
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
-                # Se a reabertura já tivesse o comissionamento, este lock
-                # fecharia um ciclo.
-                async with asyncio.timeout(10):
-                    await bloquear_comissionamentos([cid], a)
+                tasks.append(
+                    task := asyncio.create_task(
+                        update_cmto(cid, b, ub, '11gt', payload)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer,
+                        pid,
+                        task,
+                        holder,
+                        advisory=(NAMESPACE_LOCK_MISSAO, mid),
+                    )
+                    # Se a reabertura já tivesse o comissionamento, este lock
+                    # fecharia um ciclo.
+                    async with asyncio.timeout(10):
+                        await bloquear_comissionamentos([cid], a)
+                finally:
+                    await a.commit()
+                await task
             finally:
-                await a.commit()
-            await task
+                await encerrar(tasks)
         async with AsyncSession(engine) as check:
             assert (
                 await check.scalar(

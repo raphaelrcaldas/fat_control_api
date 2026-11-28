@@ -30,8 +30,13 @@ from fcontrol_api.services.comis import (
 from fcontrol_api.services.custos.congelamento import missoes_congeladas
 from fcontrol_api.services.custos.formato import CacheComissV2
 from fcontrol_api.services.custos.historico import totais_resumo
-from fcontrol_api.services.missao import avaliar_missao, bloquear_missoes
+from fcontrol_api.services.missao import (
+    NAMESPACE_LOCK_MISSAO,
+    avaliar_missao,
+    bloquear_missoes,
+)
 from tests.api.cegep.comiss.test_commission_regressions import (
+    COMISS,
     auth,
     cleanup_committed,
     commission,
@@ -39,6 +44,7 @@ from tests.api.cegep.comiss.test_commission_regressions import (
     reload_mission,
     wait_for_database_lock,
 )
+from tests.concorrencia import encerrar
 from tests.factories import ComissFactory, UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -798,16 +804,29 @@ async def test_cc2_delete_concorrente_404(session, com_missoes):
             ub = await b.get(User, uid)
             if com_missoes:
                 await bloquear_missoes([mid], a)
+                recurso = {'advisory': (NAMESPACE_LOCK_MISSAO, mid)}
             else:
                 await bloquear_comissionamentos([cid], a)
+                recurso = {'tabela': COMISS}
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
-            task = asyncio.create_task(delete_cmto(cid, b, '11gt', ub, True))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
+                tasks.append(
+                    task := asyncio.create_task(
+                        delete_cmto(cid, b, '11gt', ub, True)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer, pid, task, holder, **recurso
+                    )
+                finally:
+                    await delete_cmto(cid, a, '11gt', ua, True)
+                with pytest.raises(HTTPException) as raised:
+                    await task
             finally:
-                await delete_cmto(cid, a, '11gt', ua, True)
-            with pytest.raises(HTTPException) as raised:
-                await task
+                await encerrar(tasks)
             assert raised.value.status_code == 404
             await b.rollback()
     finally:
@@ -944,14 +963,29 @@ async def test_create_fechado_concorrente_com_exclusao_de_missao(session):
             # A segura o lock da missão, como quem está excluindo-a.
             await bloquear_missoes([mid], a)
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
-            task = asyncio.create_task(create_cmto(b, ub, '11gt', body))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
+                tasks.append(
+                    task := asyncio.create_task(
+                        create_cmto(b, ub, '11gt', body)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer,
+                        pid,
+                        task,
+                        holder,
+                        advisory=(NAMESPACE_LOCK_MISSAO, mid),
+                    )
+                finally:
+                    await delete_fragmis(mid, a, ua, '11gt')
+                    await a.commit()
+                with pytest.raises(HTTPException) as raised:
+                    await task
             finally:
-                await delete_fragmis(mid, a, ua, '11gt')
-                await a.commit()
-            with pytest.raises(HTTPException) as raised:
-                await task
+                await encerrar(tasks)
             assert raised.value.status_code == 400
             assert 'Não há missões vinculadas' in raised.value.detail
             await b.rollback()
@@ -995,13 +1029,24 @@ async def test_fechamento_concorrente_le_a_missao_depois_do_lock(session):
             editada.custos = adulterar_linha(editada.custos)
             await a.flush()
             pid = await b.scalar(text('SELECT pg_backend_pid()'))
-            task = asyncio.create_task(update_cmto(cid, b, ub, '11gt', body))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
             try:
-                await wait_for_database_lock(observer, pid, task)
+                tasks.append(
+                    task := asyncio.create_task(
+                        update_cmto(cid, b, ub, '11gt', body)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer, pid, task, holder, tabela=COMISS
+                    )
+                finally:
+                    await a.commit()
+                with pytest.raises(HTTPException) as raised:
+                    await task
             finally:
-                await a.commit()
-            with pytest.raises(HTTPException) as raised:
-                await task
+                await encerrar(tasks)
             assert raised.value.status_code == 400
             assert 'linha 10/10/2026 diverge' in raised.value.detail
             await b.rollback()

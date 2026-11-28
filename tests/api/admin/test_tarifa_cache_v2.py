@@ -14,7 +14,7 @@ from decimal import Decimal
 from http import HTTPStatus
 
 import pytest
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.models.cegep.comiss import Comissionamento
@@ -29,8 +29,21 @@ from fcontrol_api.models.cegep.missoes import (
 from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.posto_grad import Soldo
 from fcontrol_api.models.shared.users import User
-from fcontrol_api.routers.admin.diarias import update_diaria_valor
-from fcontrol_api.schemas.cegep.diaria import DiariaValorUpdate
+from fcontrol_api.routers.admin.diarias import (
+    create_diaria_valor,
+    delete_diaria_valor,
+    update_diaria_valor,
+)
+from fcontrol_api.routers.admin.soldos import (
+    create_soldo,
+    delete_soldo,
+    update_soldo,
+)
+from fcontrol_api.schemas.cegep.diaria import (
+    DiariaValorCreate,
+    DiariaValorUpdate,
+)
+from fcontrol_api.schemas.cegep.soldo import SoldoCreate, SoldoUpdate
 from fcontrol_api.services.comis import (
     bloquear_comissionamentos,
     recalcular_cache_comiss,
@@ -40,10 +53,13 @@ from fcontrol_api.services.custos import (
     fotografar_caches_custo,
 )
 from fcontrol_api.services.missao import (
+    NAMESPACE_LOCK_REFERENCIAS,
     aplicar_custos_missao,
+    bloquear_referencias_custo,
     mensagem_sem_referencia,
     recalcular_custos_missoes,
 )
+from tests.concorrencia import aguardar_lock, encerrar, pid
 from tests.factories import (
     ComissFactory,
     DiariaValorFactory,
@@ -851,32 +867,6 @@ async def test_encurtar_soldo_recalcula_o_trecho_antigo(
 # ============ Concorrência (sessões independentes, com commit) ============
 
 
-async def _bloqueado_por(observer, bloqueado, bloqueador, task):
-    """True assim que `bloqueador` bloqueia `bloqueado`; False se a tarefa
-    terminou antes. O observador encerra a transação a cada leitura: o
-    PostgreSQL congela as estatísticas por transação."""
-    async with asyncio.timeout(10):
-        while not task.done():
-            await observer.rollback()
-            if await observer.scalar(
-                text('SELECT :bloqueador = ANY(pg_blocking_pids(:bloqueado))'),
-                {'bloqueador': bloqueador, 'bloqueado': bloqueado},
-            ):
-                return True
-            await asyncio.sleep(0.02)
-    return False
-
-
-async def _encerrar(tarefas):
-    for tarefa in tarefas:
-        tarefa.cancel()
-    await asyncio.gather(*tarefas, return_exceptions=True)
-
-
-async def _pid(session):
-    return await session.scalar(text('SELECT pg_backend_pid()'))
-
-
 async def test_fechamento_concorrente_nao_deixa_tarifa_mexer_na_missao(
     session,
 ):
@@ -911,8 +901,8 @@ async def test_fechamento_concorrente_nao_deixa_tarifa_mexer_na_missao(
         ):
             try:
                 pid_fechador, pid_tarifa = (
-                    await _pid(fechador),
-                    await _pid(tarifa),
+                    await pid(fechador),
+                    await pid(tarifa),
                 )
                 ator = await tarifa.get(User, uid)
 
@@ -922,17 +912,22 @@ async def test_fechamento_concorrente_nao_deixa_tarifa_mexer_na_missao(
                 alvo.status = 'fechado'
                 await fechador.flush()
 
-                escrita = asyncio.create_task(
-                    update_diaria_valor(
-                        ref_id,
-                        DiariaValorUpdate(valor=valor_original * 2),
-                        tarifa,
-                        ator,
+                tasks.append(
+                    escrita := asyncio.create_task(
+                        update_diaria_valor(
+                            ref_id,
+                            DiariaValorUpdate(valor=valor_original * 2),
+                            tarifa,
+                            ator,
+                        )
                     )
                 )
-                tasks.append(escrita)
-                assert await _bloqueado_por(
-                    observer, pid_tarifa, pid_fechador, escrita
+                assert await aguardar_lock(
+                    observer,
+                    escrita,
+                    pid=pid_tarifa,
+                    bloqueador=pid_fechador,
+                    tabela=Comissionamento.__table__.fullname,
                 ), 'A tarifa não esperou a comissão'
 
                 await fechador.commit()
@@ -941,7 +936,7 @@ async def test_fechamento_concorrente_nao_deixa_tarifa_mexer_na_missao(
                         escrita, return_exceptions=True
                     )
             finally:
-                await _encerrar(tasks)
+                await encerrar(tasks)
         assert not isinstance(resultado, BaseException), repr(resultado)
         async with AsyncSession(engine) as check:
             assert await _custos(check, mid) == custos_antes
@@ -978,4 +973,142 @@ async def test_fechamento_concorrente_nao_deixa_tarifa_mexer_na_missao(
                 delete(Comissionamento).where(Comissionamento.user_id == uid)
             )
             await s.execute(delete(User).where(User.id == uid))
+            await s.commit()
+
+
+# Vigência descartável das rotas de criar e excluir: chave sem nenhuma outra
+# faixa no seed (nada a auto-fechar, nada sobreposto) e período no passado,
+# onde não há missão (a rota chega ao fim sem recusar nem recalcular nada).
+CHAVE_DIARIA = {'grupo_pg': 99, 'grupo_cid': 99}
+CHAVE_SOLDO = {'pg': 'tb'}
+DESCARTAVEL_INI, DESCARTAVEL_FIM = date(1990, 1, 1), date(1990, 12, 31)
+
+
+@pytest.mark.parametrize('operacao', ['criar', 'alterar', 'excluir'])
+@pytest.mark.parametrize('tabela', ['diaria', 'soldo'])
+async def test_tarifa_espera_gravacao_de_missao_em_curso(
+    session, tabela, operacao
+):
+    """O lock das rotas de tarifa é exclusivo (TI-1).
+
+    Uma gravação de missão em curso segura o lock compartilhado das
+    referências (`bloquear_referencias_custo`, como `bloquear_missoes`).
+    A rota de tarifa (criar, alterar ou excluir) precisa esperá-la: se
+    pegasse o lock compartilhado, ou nenhum, ela mudaria a tarifa no meio da
+    gravação. O lock é a primeira instrução das seis rotas, antes de
+    qualquer validação, então criar e excluir usam uma vigência descartável
+    só para a rota concluir com sucesso depois da espera.
+    """
+    engine = session.bind.engine
+    diaria = tabela == 'diaria'
+    modelo = DiariaValor if diaria else Soldo
+    chave = CHAVE_DIARIA if diaria else CHAVE_SOLDO
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        user = UserFactory()
+        setup.add(user)
+        if operacao != 'alterar':
+            # Premissa do caso: a chave descartável não tem faixa nenhuma
+            # (nem do seed). Se tiver, falha aqui, antes de tocar em dado.
+            faixas = await setup.scalar(
+                select(func.count())
+                .select_from(modelo)
+                .where(*(getattr(modelo, k) == v for k, v in chave.items()))
+            )
+            assert faixas == 0, f'a chave {chave} já tem {faixas} faixa(s)'
+        if operacao == 'excluir':
+            descartavel = modelo(
+                **chave,
+                valor=Decimal('100.00'),
+                data_inicio=DESCARTAVEL_INI,
+                data_fim=DESCARTAVEL_FIM,
+            )
+            setup.add(descartavel)
+        await setup.commit()
+        uid = user.id
+        if operacao == 'excluir':
+            descartavel_id = descartavel.id
+    tasks = []
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as missao,
+            AsyncSession(engine, expire_on_commit=False) as tarifa,
+            AsyncSession(engine) as observer,
+        ):
+            try:
+                pid_missao, pid_tarifa = await pid(missao), await pid(tarifa)
+                ator = await tarifa.get(User, uid)
+                if operacao == 'criar' and diaria:
+                    rota = create_diaria_valor(
+                        DiariaValorCreate(
+                            **chave,
+                            valor=Decimal('100.00'),
+                            data_inicio=DESCARTAVEL_INI,
+                            data_fim=DESCARTAVEL_FIM,
+                        ),
+                        tarifa,
+                        ator,
+                    )
+                elif operacao == 'criar':
+                    rota = create_soldo(
+                        SoldoCreate(
+                            **chave,
+                            valor=Decimal('100.00'),
+                            data_inicio=DESCARTAVEL_INI,
+                            data_fim=DESCARTAVEL_FIM,
+                        ),
+                        tarifa,
+                        ator,
+                    )
+                elif operacao == 'excluir' and diaria:
+                    rota = delete_diaria_valor(descartavel_id, tarifa, ator)
+                elif operacao == 'excluir':
+                    rota = delete_soldo(descartavel_id, tarifa, ator)
+                else:
+                    ref = await tarifa.scalar(
+                        select(modelo)
+                        .where(modelo.data_fim.is_(None))
+                        .order_by(modelo.id)
+                        .limit(1)
+                    )
+                    # Mesmo valor: a rota pega o lock e grava sem mudar nada.
+                    if diaria:
+                        rota = update_diaria_valor(
+                            ref.id,
+                            DiariaValorUpdate(valor=ref.valor),
+                            tarifa,
+                            ator,
+                        )
+                    else:
+                        rota = update_soldo(
+                            ref.id, SoldoUpdate(valor=ref.valor), tarifa, ator
+                        )
+                await bloquear_referencias_custo(missao)
+                tasks.append(escrita := asyncio.create_task(rota))
+                assert await aguardar_lock(
+                    observer,
+                    escrita,
+                    pid=pid_tarifa,
+                    bloqueador=pid_missao,
+                    advisory=(NAMESPACE_LOCK_REFERENCIAS, 0),
+                ), 'A tarifa não esperou a gravação de missão'
+                await missao.rollback()
+                async with asyncio.timeout(15):
+                    (resultado,) = await asyncio.gather(
+                        escrita, return_exceptions=True
+                    )
+            finally:
+                await encerrar(tasks)
+        assert not isinstance(resultado, BaseException), repr(resultado)
+    finally:
+        async with AsyncSession(engine) as s:
+            await s.execute(
+                delete(UserActionLog).where(UserActionLog.user_id == uid)
+            )
+            await s.execute(delete(User).where(User.id == uid))
+            await s.execute(
+                delete(modelo).where(
+                    *(getattr(modelo, k) == v for k, v in chave.items()),
+                    modelo.data_inicio == DESCARTAVEL_INI,
+                )
+            )
             await s.commit()
