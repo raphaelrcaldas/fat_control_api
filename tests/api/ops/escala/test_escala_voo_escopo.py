@@ -549,7 +549,7 @@ async def test_restricoes_usam_datas_reais_mesmo_depois_de_date_end(
         {
             'origem': 'recencia_voo',
             'codigo': 'desadaptacao',
-            'inicio': '2025-08-04',
+            'inicio': '2025-08-05',
             'fim': None,
             'efeito': 'aviso',
             'rotulo': None,
