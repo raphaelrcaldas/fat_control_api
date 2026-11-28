@@ -56,6 +56,29 @@ async def test_list_comiss_success(client, session, token, users):
     assert len(resp['data']) == 2
 
 
+async def test_list_comiss_tipo_trata_dias_zerados_como_sem_periodo(
+    client, session, token, users
+):
+    """`dias_cumprir=0` é comissionamento por valor, como no fechamento."""
+    user, other_user = users
+    por_dias = ComissFactory(user_id=user.id, dias_cumprir=30)
+    zerado = ComissFactory(user_id=other_user.id, dias_cumprir=0)
+    session.add_all([por_dias, zerado])
+    await session.commit()
+
+    async def ids(tipo):
+        response = await client.get(
+            '/cegep/comiss/',
+            params={'tipo': tipo},
+            headers={'Authorization': f'Bearer {token}'},
+        )
+        assert response.status_code == HTTPStatus.OK
+        return {item['id'] for item in response.json()['data']}
+
+    assert await ids('periodo') == {por_dias.id}
+    assert await ids('comparativo') == {zerado.id}
+
+
 async def test_list_comiss_filter_by_user_id(client, session, token, users):
     """Testa filtro por user_id."""
     user, other_user = users

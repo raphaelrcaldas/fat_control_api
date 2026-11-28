@@ -239,10 +239,15 @@ async def get_cmtos(
         if pg_list:
             query = query.where(User.p_g.in_(pg_list))
 
+    # dias_cumprir zerado vale como "sem período", como no fechamento
+    # (`meta_cumprida`) e na ordenação da listagem.
+    por_periodo = Comissionamento.dias_cumprir.isnot(None) & (
+        Comissionamento.dias_cumprir != 0
+    )
     if tipo == 'periodo':
-        query = query.where(Comissionamento.dias_cumprir.isnot(None))
+        query = query.where(por_periodo)
     elif tipo == 'comparativo':
-        query = query.where(Comissionamento.dias_cumprir.is_(None))
+        query = query.where(~por_periodo)
 
     if modulo == 'sim':
         query = query.where(booleano_do_cache('modulo').is_(True))

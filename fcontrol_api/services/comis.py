@@ -545,6 +545,22 @@ def meta_cumprida(
     return Decimal(vals_comp) >= meta
 
 
+def falta_para_meta(
+    comiss: Comissionamento, dias_comp: int, vals_comp: Decimal | str
+) -> str:
+    """O que falta para a meta do fechamento, no texto da recusa."""
+    if comiss.dias_cumprir:
+        dias = comiss.dias_cumprir - dias_comp
+        return f'faltam {dias} dia(s) de {comiss.dias_cumprir}'
+    meta = Decimal(str(comiss.valor_aj_ab)) + Decimal(str(comiss.valor_aj_fc))
+
+    def reais(valor: Decimal) -> str:
+        texto = f'{valor:,.2f}'
+        return 'R$ ' + texto.translate(str.maketrans(',.', '.,'))
+
+    return f'faltam {reais(meta - Decimal(vals_comp))} de {reais(meta)}'
+
+
 async def calcular_cache_comiss(
     comiss: Comissionamento,
     session: AsyncSession,
@@ -750,9 +766,12 @@ async def validar_fechamento_comiss(
     errors: list[str] = []
 
     if not meta_cumprida(comiss, cache['dias_comp'], cache['vals_comp']):
+        # A completude é arredondada a uma casa e pode mostrar 100.0% com a
+        # meta ainda não cumprida: a mensagem diz também o que falta.
+        falta = falta_para_meta(comiss, cache['dias_comp'], cache['vals_comp'])
         errors.append(
             f'- Completude está em {cache["completude"]}%; '
-            'o fechamento exige 100%'
+            f'o fechamento exige 100% ({falta})'
         )
 
     errors.extend(await _erros_das_missoes(comiss, session))
