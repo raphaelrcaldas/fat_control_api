@@ -36,7 +36,10 @@ from fcontrol_api.services.custos import (
     vals_de_linhas,
 )
 from fcontrol_api.services.custos.calculo import ACRESCIMO
-from fcontrol_api.services.custos.cobertura import erros_cobertura_pernoites
+from fcontrol_api.services.custos.cobertura import (
+    erros_cobertura_pernoites,
+    erros_meia_diaria_mesmo_dia,
+)
 from fcontrol_api.services.custos.formato import (
     CacheMissaoV2,
     chave_combinacao,
@@ -194,6 +197,18 @@ async def simular_custo_missao(payload: SimulacaoInput, session: Session):
     erros.extend(
         erros_cobertura_pernoites(payload.pernoites, tem_diarias=tem_diarias)
     )
+    # Sem afast/regres, o período simulado é o envelope dos pernoites: só
+    # vale como "mesmo dia" quando todos são válidos e cabem numa data.
+    if all(p.data_fim >= p.data_ini for p in payload.pernoites):
+        inicio = min(p.data_ini for p in payload.pernoites)
+        fim = max(p.data_fim for p in payload.pernoites)
+        erros.extend(
+            erros_meia_diaria_mesmo_dia(
+                payload.pernoites,
+                inicio if inicio == fim else None,
+                tem_diarias=tem_diarias,
+            )
+        )
 
     vistas: set[tuple[str, str]] = set()
     for c in payload.combinacoes:

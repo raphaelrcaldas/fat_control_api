@@ -35,7 +35,10 @@ from fcontrol_api.services.custos import (
     carregar_caches_custo,
     comparar_com_calculo,
 )
-from fcontrol_api.services.custos.cobertura import erros_cobertura_pernoites
+from fcontrol_api.services.custos.cobertura import (
+    erros_cobertura_pernoites,
+    erros_meia_diaria_mesmo_dia,
+)
 from fcontrol_api.services.custos.congelamento import missoes_congeladas
 from fcontrol_api.services.custos.formato import CacheMissaoV2, Origem
 from fcontrol_api.services.custos.historico import registrar_historico
@@ -173,6 +176,14 @@ def validar_regras_missao(payload: FragMisSchema) -> None:
     tem_diarias = any(u.sit != 'g' for u in payload.users)
     erros.extend(
         erros_cobertura_pernoites(payload.pernoites, tem_diarias=tem_diarias)
+    )
+    # Datas, não duração: missão que atravessa a meia-noite tem duas datas.
+    erros.extend(
+        erros_meia_diaria_mesmo_dia(
+            payload.pernoites,
+            afast_date if afast_date == regres_date else None,
+            tem_diarias=tem_diarias,
+        )
     )
 
     if erros:

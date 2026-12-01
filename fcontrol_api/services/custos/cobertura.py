@@ -24,3 +24,28 @@ def erros_cobertura_pernoites(pernoites, *, tem_diarias: bool) -> list[str]:
             ):
                 return ['- Meia diária em conflito com o próximo pernoite']
     return []
+
+
+def erros_meia_diaria_mesmo_dia(
+    pernoites, data_unica, *, tem_diarias: bool
+) -> list[str]:
+    """Período de uma única data com `c/d` exige pernoite com meia diária.
+
+    `data_unica` é a data do período inteiro (missão ou simulação) quando
+    ele começa e termina no mesmo dia; `None` dispensa a regra. Um trecho
+    isolado de um dia dentro de período maior não entra aqui. Somente `g`
+    fica dispensado: meia diária não altera a gratificação. Sem pernoite
+    algum, o erro é o da regra de ao menos um pernoite, não deste.
+    """
+    if data_unica is None or not tem_diarias or not pernoites:
+        return []
+    if not any(
+        p.meia_diaria and p.data_ini == data_unica == p.data_fim
+        for p in pernoites
+    ):
+        return [
+            '- Para missão com afastamento e regresso no mesmo dia e '
+            'participantes em diária ou comissionamento, marque a meia '
+            'diária no pernoite'
+        ]
+    return []

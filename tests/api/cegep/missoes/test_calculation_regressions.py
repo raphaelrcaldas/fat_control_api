@@ -238,6 +238,8 @@ async def test_minimum_eight_hours(
     body['afast'] = datetime.combine(ini, time(8)).isoformat()
     body['regres'] = datetime.combine(ini, time(8 + hours)).isoformat()
     body['pernoites'][0]['data_fim'] = ini.isoformat()
+    # Missão de uma data com `d` exige meia diária: o caso testa a duração.
+    body['pernoites'][0]['meia_diaria'] = True
     response = await client.post(
         '/cegep/missoes/', json=body, headers=headers(token)
     )
