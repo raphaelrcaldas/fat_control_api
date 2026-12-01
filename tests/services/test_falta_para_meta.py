@@ -36,3 +36,14 @@ def test_dias_zerados_valem_como_meta_por_valor():
     assert falta_para_meta(comiss, 5, '40.00') == (
         'faltam R$ 60,00 de R$ 100,00'
     )
+
+
+def test_meta_por_valor_nao_sofre_ruido_binario_de_float():
+    """A soma da meta é feita em Decimal em `meta_cumprida`.
+
+    20883.24 + 27244.61 em float dá 48127.850000000006; protege o serviço
+    contra somar em float, não o tipo da coluna.
+    """
+    comiss = _comiss(valor_aj_ab='20883.24', valor_aj_fc='27244.61')
+
+    assert meta_cumprida(comiss, 0, '48127.85')

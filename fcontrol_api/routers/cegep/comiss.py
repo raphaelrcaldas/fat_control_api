@@ -158,7 +158,7 @@ async def _travar_missoes_do_fechamento(
 def _financeiro_mudou(campo: str, atual, payload: ComissSchema) -> bool:
     novo = getattr(payload, campo)
     if campo in {'valor_aj_ab', 'valor_aj_fc'}:
-        # A coluna da meta é float; compara-se em Decimal, sem ruído binário.
+        # O payload chega em float; compara-se em Decimal com a coluna.
         return Decimal(str(atual)) != Decimal(str(novo))
     return atual != novo
 

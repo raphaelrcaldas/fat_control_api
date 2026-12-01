@@ -1,6 +1,7 @@
 from datetime import date
+from decimal import Decimal
 
-from sqlalchemy import ForeignKey, Identity, String
+from sqlalchemy import ForeignKey, Identity, Numeric, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -32,11 +33,11 @@ class Comissionamento(Base):
 
     data_ab: Mapped[date]
     qtd_aj_ab: Mapped[float]
-    valor_aj_ab: Mapped[float]
+    valor_aj_ab: Mapped[Decimal] = mapped_column(Numeric(14, 2))
 
     data_fc: Mapped[date]
     qtd_aj_fc: Mapped[float]
-    valor_aj_fc: Mapped[float]
+    valor_aj_fc: Mapped[Decimal] = mapped_column(Numeric(14, 2))
 
     dias_cumprir: Mapped[int] = mapped_column(nullable=True)
 
