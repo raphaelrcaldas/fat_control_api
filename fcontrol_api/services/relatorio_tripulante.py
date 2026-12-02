@@ -29,6 +29,8 @@ def consultar_etapas(
     Sem vínculos, cada etapa ocorre uma só vez, inclusive com tripulação
     histórica duplicada. Esse modo permite acumular o histórico em SQL.
     """
+    if detalhes and not vinculos:
+        raise ValueError('detalhes exige vinculos: o produto seria cartesiano')
     filtros = [
         Missao.uae == org,
         Etapa.data <= fim,

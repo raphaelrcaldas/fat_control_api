@@ -243,6 +243,45 @@ async def test_tempo_sem_regime_desconta_os_tres_regimes_independentes(
     assert total['sem_regime'] == 30
 
 
+@pytest.mark.parametrize('sim', [False, True])
+async def test_regimes_acima_do_tvoo_nao_geram_sem_regime_negativo(
+    client, session, trip_user, trip_token, refs, sim
+):
+    _, trip = trip_user
+    # Dado legado: 100 + 50 de regimes numa etapa de 120. O excesso zera e
+    # nao abate o sem_regime legitimo (30) da etapa seguinte.
+    await etapa(
+        session,
+        refs,
+        trip.id,
+        sim=sim,
+        regimes=(('d', 100), ('n', 50)),
+    )
+    await etapa(
+        session,
+        refs,
+        trip.id,
+        sim=sim,
+        data=date(ANO, 3, 11),
+        regimes=(('d', 90),),
+    )
+    await session.commit()
+    response = await client.get(
+        url(trip.id), params={'ano': ANO}, headers=auth(trip_token)
+    )
+    assert response.status_code == HTTPStatus.OK
+    resumo = response.json()['data']['simuladores' if sim else 'aeronaves']
+    for row in [
+        resumo['total'],
+        *resumo['por_funcao'],
+        *resumo['por_aeronave_funcao'],
+    ]:
+        assert row['tvoo'] == 240
+        assert row['diurno'] == 190
+        assert row['noturno'] == 50
+        assert row['sem_regime'] == 30
+
+
 async def test_simulador_e_etapas_sem_regime(
     client,
     session,

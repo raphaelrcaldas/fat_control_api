@@ -389,10 +389,56 @@ async def test_voos_futuros_nao_compoem_relatorio_ou_acumulados(
     report = await consultar(
         client, trip.id, trip_token, ano=futura.year, mes=futura.month
     )
+    assert (report['ano'], report['mes']) == (hoje.year, hoje.month)
     real = report['aeronaves']
-    assert real['acumulado_geral']['tvoo'] == 120
-    assert real['acumulado_geral']['ultimo_voo'] == hoje.isoformat()
-    assert all(row['data'] <= hoje.isoformat() for row in real['etapas'])
+    assert [row['data'] for row in real['etapas']] == [hoje.isoformat()]
+    assert real['total']['tvoo'] == 120
+    assert real['total']['etapas'] == 1
+    assert real['total']['ultimo_voo'] == hoje.isoformat()
+    assert [row['tvoo'] for row in real['por_aeronave_funcao']] == [120]
+    for key in ('acumulado_ano', 'acumulado_geral'):
+        assert real[key]['tvoo'] == 120
+        assert real[key]['etapas'] == 1
+        assert real[key]['ultimo_voo'] == hoje.isoformat()
+
+
+@pytest.mark.parametrize('sim', [False, True])
+async def test_regimes_acima_do_tvoo_nao_geram_sem_regime_negativo(
+    client,
+    session,
+    trip_user,
+    trip_token,
+    monthly_refs,
+    sim,
+):
+    _, trip = trip_user
+    # Dado legado: 100 + 50 de regimes numa etapa de 120. O excesso zera e
+    # nao abate o sem_regime legitimo (30) da etapa seguinte.
+    await criar_etapa(
+        session,
+        monthly_refs,
+        trip.id,
+        sim=sim,
+        regimes=(('d', 100), ('n', 50)),
+    )
+    await criar_etapa(
+        session,
+        monthly_refs,
+        trip.id,
+        sim=sim,
+        data=date(ANO, MES, 11),
+        regimes=(('d', 90),),
+    )
+    await session.commit()
+    report = await consultar(client, trip.id, trip_token)
+    block = report['simuladores' if sim else 'aeronaves']
+    assert [row['sem_regime'] for row in block['etapas']] == [0, 30]
+    for key in ('total', 'acumulado_ano', 'acumulado_geral'):
+        assert block[key]['tvoo'] == 240
+        assert block[key]['diurno'] == 190
+        assert block[key]['noturno'] == 50
+        assert block[key]['sem_regime'] == 30
+    assert block['por_aeronave_funcao'][0]['sem_regime'] == 30
 
 
 async def test_horas_de_missao_de_outra_org_nao_vazam_em_nenhum_acumulado(
