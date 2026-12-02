@@ -64,9 +64,8 @@ CreateOM = Depends(permission_checker('ops.ordem_missao', 'create'))
 UpdateOM = Depends(permission_checker('ops.ordem_missao', 'update'))
 DeleteOM = Depends(permission_checker('ops.ordem_missao', 'delete'))
 
-# Auditoria. `RESOURCE` repete a string dos `permission_checker` acima de
-# propósito: unifica os logs de ação com os `access_denied` que o
-# security.py já grava sob o mesmo recurso.
+# Auditoria. `RESOURCE` repete de propósito a string dos
+# `permission_checker` acima: os logs de ação ficam sob o mesmo recurso.
 RESOURCE = 'ops.ordem_missao'
 
 # Teto de paginação, igual ao de `list_aeronaves` e `list_missoes`. Os

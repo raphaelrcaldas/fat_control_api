@@ -21,7 +21,6 @@ from fastapi import HTTPException
 from jwt import decode
 from sqlalchemy import select
 
-from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.security.resources import (
     Permissions,
     Resources,
@@ -618,25 +617,6 @@ class TestPermissionChecker:
         with pytest.raises(HTTPException) as exc:
             await checker(session, '11gt', user)
         assert exc.value.status_code == HTTPStatus.FORBIDDEN
-
-    async def test_denied_records_audit_log(self, session):
-        """Acesso negado deixa trilha de auditoria (access_denied)."""
-        user = await make_user(session)
-        await bind_role(session, user, 'ops', org='11gt')
-        checker = permission_checker('om', 'update')
-
-        with pytest.raises(HTTPException):
-            await checker(session, '11gt', user)
-
-        await session.flush()
-        log = await session.scalar(
-            select(UserActionLog).where(
-                UserActionLog.user_id == user.id,
-                UserActionLog.action == 'access_denied',
-                UserActionLog.resource == 'om',
-            )
-        )
-        assert log is not None
 
 
 # --------------------------------------------------------------------------- #
