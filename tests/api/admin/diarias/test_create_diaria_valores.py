@@ -283,7 +283,8 @@ async def test_create_diaria_valor_auto_close_validation_error(
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
     msg = response.json()['message']
-    assert 'antes do valor vigente' in msg
+    assert 'precisa começar pelo menos dois dias depois' in msg
+    assert f'({today.strftime("%d/%m/%Y")})' in msg
 
 
 async def test_create_diaria_valor_sobreposicao_banda_fechada_conflito(
@@ -388,4 +389,6 @@ async def test_create_diaria_valor_um_dia_depois_do_inicio_vigente_400(
     )
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
-    assert 'começa antes do valor vigente' in response.json()['message']
+    msg = response.json()['message']
+    assert 'precisa começar pelo menos dois dias depois' in msg
+    assert f'({inicio.strftime("%d/%m/%Y")})' in msg

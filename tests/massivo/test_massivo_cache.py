@@ -684,11 +684,11 @@ FALTA_NOVA = 'A alteração deixaria missões sem valor vigente'
 RECUSAS_CONHECIDAS = {
     (400, FALTA_NOVA): '400 falta de valor',
     (400, 'Data fim deve ser maior que data in'): '400 datas inválidas',
-    (400, 'Novo valor começa antes do valor vigente'): (
-        '400 começa antes da vigência aberta'
+    (400, 'O novo valor precisa começar pelo menos dois dias'): (
+        '400 início colado na vigência aberta'
     ),
-    (400, 'Novo soldo começa antes do soldo vigente'): (
-        '400 começa antes da vigência aberta'
+    (400, 'O novo soldo precisa começar pelo menos dois dias'): (
+        '400 início colado na vigência aberta'
     ),
     (409, 'Conflito de vigência: o período informado se sobrepõe'): (
         '409 sobreposição de vigência'
@@ -731,8 +731,8 @@ def _chaves_da_tabela(tabela: str) -> tuple[str, ...]:
 
 def _sortear_criacao(rng, tabela, linhas, periodo) -> dict:
     """Vigência nova de uma chave existente. O início sai de depois do
-    começo da vigência aberta da chave (senão a rota recusa só por
-    "começa antes"); metade das criações traz `data_fim`, o que deixa um
+    começo da vigência aberta da chave (senão a rota recusa por início
+    colado nela); metade das criações traz `data_fim`, o que deixa um
     vazio depois dela e obriga o recálculo a recusar ou a achar valor."""
     ini, fim = periodo
     base = rng.choice(linhas)

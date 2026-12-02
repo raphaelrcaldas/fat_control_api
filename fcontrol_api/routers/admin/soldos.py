@@ -223,8 +223,9 @@ async def create_soldo(
             raise HTTPException(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail=(
-                    'Novo soldo começa antes do soldo vigente '
-                    f'(início: {anterior.data_inicio})'
+                    'O novo soldo precisa começar pelo menos dois dias '
+                    'depois do início do soldo vigente '
+                    f'({anterior.data_inicio.strftime("%d/%m/%Y")})'
                 ),
             )
         anterior.data_fim = nova_data_fim

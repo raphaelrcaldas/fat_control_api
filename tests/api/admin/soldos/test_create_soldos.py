@@ -229,6 +229,11 @@ async def test_create_soldo_auto_close_validation_error(
     client, session, token_sistema
 ):
     """Testa erro quando novo soldo comeca antes do vigente."""
+    aberto = await session.scalar(
+        select(Soldo).where(Soldo.pg == 'cb', Soldo.data_fim.is_(None))
+    )
+    assert aberto is not None
+
     novo_data = {
         'pg': 'cb',
         'valor': 3200.00,
@@ -243,7 +248,8 @@ async def test_create_soldo_auto_close_validation_error(
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
     msg = response.json()['message']
-    assert 'antes do soldo vigente' in msg
+    assert 'precisa começar pelo menos dois dias depois' in msg
+    assert f'({aberto.data_inicio.strftime("%d/%m/%Y")})' in msg
 
 
 async def test_create_soldo_sobreposicao_banda_fechada_conflito(
@@ -337,4 +343,6 @@ async def test_create_soldo_um_dia_depois_do_inicio_vigente_400(
     )
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
-    assert 'antes do soldo vigente' in response.json()['message']
+    msg = response.json()['message']
+    assert 'precisa começar pelo menos dois dias depois' in msg
+    assert f'({inicio.strftime("%d/%m/%Y")})' in msg

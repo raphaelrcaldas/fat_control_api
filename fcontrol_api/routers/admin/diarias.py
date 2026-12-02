@@ -176,8 +176,9 @@ async def create_diaria_valor(
             raise HTTPException(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail=(
-                    'Novo valor começa antes do valor vigente '
-                    f'(início: {anterior.data_inicio})'
+                    'O novo valor precisa começar pelo menos dois dias '
+                    'depois do início do valor vigente '
+                    f'({anterior.data_inicio.strftime("%d/%m/%Y")})'
                 ),
             )
         anterior.data_fim = nova_data_fim
