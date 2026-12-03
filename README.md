@@ -83,8 +83,6 @@ STORAGE_REGION="sa-east-1"
 STORAGE_QUOTA_MB=1024
 
 # Integrações externas (opcionais)
-AISWEB_API_KEY=""
-AISWEB_API_PASS=""
 PORTAL_API_KEY=""
 ```
 
@@ -168,7 +166,6 @@ api/
 | `inteligencia/` | Passaportes                                                          |
 | `seg_voo/`      | CRM                                                                  |
 | `nav/`          | Aeródromos                                                           |
-| `aisweb/`       | Proxy do AISWEB/DECEA (METAR, ROTAER, nascer/pôr do sol)              |
 | `indisp`        | Indisponibilidades                                                   |
 | `storage`       | Upload/download de arquivos (S3)                                     |
 | `logs`          | Auditoria                                                            |

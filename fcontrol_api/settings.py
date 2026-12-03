@@ -19,10 +19,6 @@ class Settings(BaseSettings):
     ENV: str = 'production'
     BOOT_PROFILE: bool = False
 
-    # AISWEB DECEA
-    AISWEB_API_KEY: str = ''
-    AISWEB_API_PASS: str = ''
-
     # Portal da Transparência (CGU)
     PORTAL_API_KEY: str = ''
 
