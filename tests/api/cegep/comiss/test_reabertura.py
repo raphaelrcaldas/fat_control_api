@@ -4,11 +4,13 @@ congeladas são recalculadas com as referências vigentes (decisão do dono,
 abertos afetados são reagregados."""
 
 import asyncio
+from datetime import date
 from decimal import Decimal
 from http import HTTPStatus
 
 import pytest
-from sqlalchemy import select, text
+from fastapi import HTTPException
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.models.cegep.comiss import Comissionamento
@@ -16,7 +18,10 @@ from fcontrol_api.models.cegep.diarias import DiariaValor
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.routers.cegep.comiss import update_cmto
 from fcontrol_api.schemas.cegep.comiss import ComissSchema
-from fcontrol_api.services.comis import bloquear_comissionamentos
+from fcontrol_api.services.comis import (
+    bloquear_comissionamentos,
+    bloquear_militar_comiss,
+)
 from fcontrol_api.services.missao import (
     NAMESPACE_LOCK_MISSAO,
     bloquear_missoes,
@@ -35,6 +40,7 @@ from tests.api.admin.test_tarifa_cache_v2 import (
     auth,
 )
 from tests.api.cegep.comiss.test_commission_regressions import (
+    USERS,
     cleanup_committed,
     commission,
     mission,
@@ -277,3 +283,176 @@ async def test_reabrir_trava_missoes_antes_do_comissionamento(session):
     finally:
         async with AsyncSession(engine) as cleanup:
             await cleanup_committed(cleanup, [uid])
+
+
+async def _reabrir_preso_no_militar(engine, uid, cid, corpo, durante):
+    """`update_cmto` até esperar o lock do militar, depois de ler e travar.
+
+    A segura `bloquear_militar_comiss`; B (o `update_cmto`) já leu o estado
+    sem lock e travou as missões, e espera. `durante(a, nova)` mexe no banco
+    nessa janela e A solta o lock. Devolve a exceção da B (que tem de ser
+    uma `HTTPException`); a transação da B é revertida.
+    """
+    async with (
+        AsyncSession(engine, expire_on_commit=False) as a,
+        AsyncSession(engine, expire_on_commit=False) as b,
+        AsyncSession(engine, expire_on_commit=False) as nova,
+        AsyncSession(engine) as observer,
+    ):
+        ub = await b.get(User, uid)
+        payload = ComissSchema.model_validate(corpo)
+        await bloquear_militar_comiss(uid, a)
+        pid = await b.scalar(text('SELECT pg_backend_pid()'))
+        holder = await a.scalar(text('SELECT pg_backend_pid()'))
+        tasks = []
+        try:
+            tasks.append(
+                task := asyncio.create_task(
+                    update_cmto(cid, b, ub, '11gt', payload)
+                )
+            )
+            try:
+                await wait_for_database_lock(
+                    observer, pid, task, holder, tabela=USERS
+                )
+                await durante(a, nova)
+            finally:
+                await a.rollback()
+            with pytest.raises(HTTPException) as raised:
+                await task
+        finally:
+            await encerrar(tasks)
+        await b.rollback()
+    return raised.value
+
+
+async def test_reabrir_409_se_missoes_do_periodo_cresceram(session):
+    """A reabertura trava as missões que leu; missão nova do período
+    confirmada enquanto esperava não está travada (409, nada muda)."""
+    engine = session.bind.engine
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        user = UserFactory()
+        setup.add(user)
+        await setup.flush()
+        await mission(setup, [(user, 'cp', 'c')])
+        c = await commission(setup, user, dias_cumprir=2, status='fechado')
+        uid, cid = user.id, c.id
+        corpo = ComissSchema.model_validate(c).model_dump(mode='json')
+        await setup.commit()
+    try:
+
+        async def durante(a, nova):
+            unova = await nova.get(User, uid)
+            await mission(nova, [(unova, 'cp', 'c')], ini=date(2026, 10, 20))
+            await nova.commit()
+
+        erro = await _reabrir_preso_no_militar(
+            engine, uid, cid, {**corpo, 'status': 'aberto'}, durante
+        )
+
+        assert erro.status_code == HTTPStatus.CONFLICT
+        assert (
+            erro.detail == 'O comissionamento foi alterado. Repita a operação.'
+        )
+        async with AsyncSession(engine) as check:
+            assert (
+                await check.scalar(
+                    select(Comissionamento.status).where(
+                        Comissionamento.id == cid
+                    )
+                )
+                == 'fechado'
+            )
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, [uid])
+
+
+async def test_reabrir_409_se_fechado_por_outro_antes_do_lock(session):
+    """A leitura sem lock viu o comissionamento aberto (a reabertura não
+    foi prevista); outro o fechou antes do lock: 409, ainda fechado.
+
+    Sem missões no período, de propósito: com missões, a condição das
+    missões também daria 409 e o ramo `not reabre_previsto` não seria
+    exercitado sozinho."""
+    engine = session.bind.engine
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        user = UserFactory()
+        setup.add(user)
+        await setup.flush()
+        c = await commission(setup, user, dias_cumprir=2)
+        uid, cid = user.id, c.id
+        corpo = ComissSchema.model_validate(c).model_dump(mode='json')
+        await setup.commit()
+    try:
+
+        async def durante(a, nova):
+            await a.execute(
+                update(Comissionamento)
+                .where(Comissionamento.id == cid)
+                .values(status='fechado')
+            )
+            await a.commit()
+
+        erro = await _reabrir_preso_no_militar(
+            engine, uid, cid, {**corpo, 'status': 'aberto'}, durante
+        )
+
+        assert erro.status_code == HTTPStatus.CONFLICT
+        assert (
+            erro.detail == 'O comissionamento foi alterado. Repita a operação.'
+        )
+        async with AsyncSession(engine) as check:
+            assert (
+                await check.scalar(
+                    select(Comissionamento.status).where(
+                        Comissionamento.id == cid
+                    )
+                )
+                == 'fechado'
+            )
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, [uid])
+
+
+async def test_reabrir_409_se_comissionamentos_afetados_cresceram(session):
+    """Sem missão nova, mas outro militar da mesma missão ganhou um
+    comissionamento durante a espera: o conjunto travado ficou curto."""
+    engine = session.bind.engine
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        user, outro = UserFactory(), UserFactory()
+        setup.add_all([user, outro])
+        await setup.flush()
+        await mission(setup, [(user, 'cp', 'c'), (outro, 'cb', 'c')])
+        c = await commission(setup, user, dias_cumprir=2, status='fechado')
+        uid, oid, cid = user.id, outro.id, c.id
+        corpo = ComissSchema.model_validate(c).model_dump(mode='json')
+        await setup.commit()
+    try:
+
+        async def durante(a, nova):
+            uoutro = await nova.get(User, oid)
+            await commission(nova, uoutro, dias_cumprir=2)
+            await nova.commit()
+
+        erro = await _reabrir_preso_no_militar(
+            engine, uid, cid, {**corpo, 'status': 'aberto'}, durante
+        )
+
+        assert erro.status_code == HTTPStatus.CONFLICT
+        assert (
+            erro.detail == 'O comissionamento foi alterado. Repita a operação.'
+        )
+        async with AsyncSession(engine) as check:
+            assert (
+                await check.scalar(
+                    select(Comissionamento.status).where(
+                        Comissionamento.id == cid
+                    )
+                )
+                == 'fechado'
+            )
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, [uid, oid])

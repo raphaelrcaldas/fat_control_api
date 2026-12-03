@@ -372,13 +372,14 @@ async def delete_soldo(
             detail='Soldo não encontrado',
         )
 
-    # Verificar se ha missoes com UserFrag sit='g' no periodo
+    # Verificar se ha missoes com UserFrag sit='g' do mesmo posto no periodo
     query_check = (
         select(UserFrag.id)
         .join(FragMis, FragMis.id == UserFrag.frag_id)
         .join(PernoiteFrag, PernoiteFrag.frag_id == FragMis.id)
         .where(
             UserFrag.sit == 'g',
+            UserFrag.p_g == db_soldo.pg,
             PernoiteFrag.data_fim >= db_soldo.data_inicio,
         )
     )

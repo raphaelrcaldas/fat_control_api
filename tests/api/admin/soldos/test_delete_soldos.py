@@ -102,7 +102,7 @@ async def test_delete_soldo_blocked_by_missao_grat(
         frag_id=missao.id,
         user_id=user.id,
         sit='g',
-        p_g=user.p_g,
+        p_g=soldo.pg,
     )
     session.add(user_frag)
     await session.commit()
@@ -116,6 +116,65 @@ async def test_delete_soldo_blocked_by_missao_grat(
     assert response.status_code == HTTPStatus.CONFLICT
     msg = response.json()['message']
     assert 'missões' in msg.lower() or 'gratificação' in msg.lower()
+
+
+async def test_delete_soldo_allowed_with_missao_grat_de_outro_posto(
+    client, session, token_sistema, users, soldos
+):
+    """Missao sit=g de outro posto nao bloqueia: o custo dela usa o soldo
+    do posto do participante, nao o excluido."""
+    user, _ = users
+    today = date.today()
+
+    # soldos[0] = cb (vigente, sem fim); soldos[1] = 2s (vigente)
+    soldo_cb, soldo_2s = soldos[0], soldos[1]
+    soldo_2s_id = soldo_2s.id
+
+    missao = FragMisFactory(
+        tipo_doc='om',
+        n_doc='9013',
+        desc='Missao grat de outro posto',
+        tipo='adm',
+        afast=datetime.combine(today, time(8, 0)),
+        regres=datetime.combine(today + timedelta(days=3), time(18, 0)),
+        acrec_desloc=False,
+        obs='',
+        indenizavel=True,
+    )
+    session.add(missao)
+    await session.flush()
+
+    session.add(
+        PernoiteFragFactory(
+            frag_id=missao.id,
+            cidade_id=3550308,
+            data_ini=today,
+            data_fim=today + timedelta(days=3),
+        )
+    )
+    session.add(
+        UserFragFactory(
+            frag_id=missao.id,
+            user_id=user.id,
+            sit='g',
+            p_g=soldo_cb.pg,
+        )
+    )
+    await session.commit()
+
+    response = await client.delete(
+        f'/admin/soldos/{soldo_2s_id}',
+        headers={'Authorization': f'Bearer {token_sistema}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert 'deletado com sucesso' in response.json()['message']
+
+    session.expire_all()
+    db_soldo = await session.scalar(
+        select(Soldo).where(Soldo.id == soldo_2s_id)
+    )
+    assert db_soldo is None
 
 
 async def test_delete_soldo_allowed_with_comiss_only(

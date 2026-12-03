@@ -31,8 +31,10 @@ from fcontrol_api.services.custos.congelamento import missoes_congeladas
 from fcontrol_api.services.custos.formato import CacheComissV2
 from fcontrol_api.services.custos.historico import totais_resumo
 from fcontrol_api.services.missao import (
+    NAMESPACE_LOCK_MILITAR,
     NAMESPACE_LOCK_MISSAO,
     avaliar_missao,
+    bloquear_militares,
     bloquear_missoes,
 )
 from tests.api.cegep.comiss.test_commission_regressions import (
@@ -872,6 +874,53 @@ async def test_delete_409_quando_muda_combinacao_de_missao_congelada(
     assert b.cache_calc == LEGADO
 
 
+async def test_delete_409_lista_todas_as_missoes_congeladas(
+    client, session, users, token
+):
+    """Cada missão congelada por outro fechado vira uma linha do `detail`,
+    e a exclusão recusada não apaga nada."""
+    u, other = users
+    uid, oid = u.id, other.id
+    participantes = [(u, 'cb', 'c'), (other, 'cp', 'c')]
+    m1 = await mission(session, participantes)
+    m2 = await mission(session, participantes, ini=date(2026, 10, 20))
+    antes = {m1.id: deepcopy(m1.custos), m2.id: deepcopy(m2.custos)}
+    a = await commission(session, u)
+    b = await commission(session, other, status='fechado')
+    b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid, bid = a.id, b.id
+    esperado = sorted(
+        f'Missão {m.tipo_doc} {m.n_doc} vinculada ao comissionamento '
+        f'fechado ({bid}); reabra-o para excluir este comissionamento.'
+        for m in (m1, m2)
+    )
+    historico_antes = await session.scalar(
+        select(func.count()).select_from(CustoHistorico)
+    )
+    session.expire_all()
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 409, r.text
+    linhas = r.json()['message'].split('\n')
+    assert len(linhas) == 2
+    assert sorted(linhas) == esperado
+    assert await session.get(Comissionamento, aid) is not None
+    for mid, custos in antes.items():
+        m = await reload_mission(session, mid)
+        assert sorted((uf.user_id, uf.sit) for uf in m.users) == sorted([
+            (uid, 'c'),
+            (oid, 'c'),
+        ])
+        assert m.custos == custos
+    assert await session.scalar(
+        select(func.count()).select_from(CustoHistorico)
+    ) == (historico_antes)
+
+
 async def test_delete_cascata_registra_historico_da_missao_orfa(
     client, session, users, token
 ):
@@ -988,6 +1037,81 @@ async def test_create_fechado_concorrente_com_exclusao_de_missao(session):
                 await encerrar(tasks)
             assert raised.value.status_code == 400
             assert 'Não há missões vinculadas' in raised.value.detail
+            await b.rollback()
+        async with AsyncSession(engine) as check:
+            assert not await check.scalar(
+                select(Comissionamento.id).where(
+                    Comissionamento.user_id == uid
+                )
+            )
+    finally:
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, [uid])
+
+
+async def test_create_fechado_409_se_missao_surge_durante_a_espera(session):
+    """O `create` fechado lê as missões do período, trava-as e espera o lock
+    do militar; uma missão nova do período confirmada nessa espera não está
+    travada: 409, e nada é gravado."""
+    engine = session.bind.engine
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        user = UserFactory()
+        setup.add(user)
+        await setup.flush()
+        await mission(setup, [(user, 'cp', 'c')])
+        uid = user.id
+        await setup.commit()
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as a,
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine, expire_on_commit=False) as nova,
+            AsyncSession(engine) as observer,
+        ):
+            ub = await b.get(User, uid)
+            unova = await nova.get(User, uid)
+            draft = ComissFactory(
+                user_id=uid,
+                status='fechado',
+                dias_cumprir=2,
+                data_ab=date(2026, 10, 1),
+                data_fc=date(2026, 10, 31),
+            )
+            body = ComissSchema.model_validate(draft)
+            # A segura o lock do militar: o create lê o conjunto e espera.
+            await bloquear_militares([uid], a)
+            pid = await b.scalar(text('SELECT pg_backend_pid()'))
+            holder = await a.scalar(text('SELECT pg_backend_pid()'))
+            tasks = []
+            try:
+                tasks.append(
+                    task := asyncio.create_task(
+                        create_cmto(b, ub, '11gt', body)
+                    )
+                )
+                try:
+                    await wait_for_database_lock(
+                        observer,
+                        pid,
+                        task,
+                        holder,
+                        advisory=(NAMESPACE_LOCK_MILITAR, uid),
+                    )
+                    # Missão nova do período, confirmada durante a espera.
+                    await mission(
+                        nova, [(unova, 'cp', 'c')], ini=date(2026, 10, 20)
+                    )
+                    await nova.commit()
+                finally:
+                    await a.rollback()
+                with pytest.raises(HTTPException) as raised:
+                    await task
+            finally:
+                await encerrar(tasks)
+            assert raised.value.status_code == 409
+            assert raised.value.detail == (
+                'As missões foram alteradas. Repita o cadastro.'
+            )
             await b.rollback()
         async with AsyncSession(engine) as check:
             assert not await check.scalar(
