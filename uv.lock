@@ -652,7 +652,7 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0,<8" },
     { name = "ruff", specifier = ">=0,<1" },
     { name = "taskipy", specifier = ">=1.13.0,<2" },
-    { name = "testcontainers", extras = ["postgres"], specifier = ">=4.15.0,<5" },
+    { name = "testcontainers", specifier = ">=4.15.0,<5" },
     { name = "tqdm", specifier = ">=4.66.0,<5" },
     { name = "trio", specifier = ">=0.28.0,<1" },
 ]
