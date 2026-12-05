@@ -15,15 +15,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.models.cegep.comiss import Comissionamento
 from fcontrol_api.models.cegep.diarias import DiariaValor
+from fcontrol_api.models.cegep.missoes import FragMis
 from fcontrol_api.models.shared.users import User
+from fcontrol_api.routers.admin.diarias import update_diaria_valor
 from fcontrol_api.routers.cegep.comiss import update_cmto
 from fcontrol_api.schemas.cegep.comiss import ComissSchema
+from fcontrol_api.schemas.cegep.diaria import DiariaValorUpdate
 from fcontrol_api.services.comis import (
     bloquear_comissionamentos,
     bloquear_militar_comiss,
+    recalcular_cache_comiss,
 )
 from fcontrol_api.services.missao import (
     NAMESPACE_LOCK_MISSAO,
+    NAMESPACE_LOCK_REFERENCIAS,
     bloquear_missoes,
 )
 from tests.api.admin.test_tarifa_cache_v2 import (
@@ -40,13 +45,14 @@ from tests.api.admin.test_tarifa_cache_v2 import (
     auth,
 )
 from tests.api.cegep.comiss.test_commission_regressions import (
+    COMISS,
     USERS,
     cleanup_committed,
     commission,
     mission,
     wait_for_database_lock,
 )
-from tests.concorrencia import encerrar
+from tests.concorrencia import encerrar, pid
 from tests.factories import UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -456,3 +462,339 @@ async def test_reabrir_409_se_comissionamentos_afetados_cresceram(session):
     finally:
         async with AsyncSession(engine) as cleanup:
             await cleanup_committed(cleanup, [uid, oid])
+
+
+# ============ Reabertura concorrente (sessões próprias, com commit) ========
+
+
+async def _cenario_concorrente(engine, n_doc, *, dois_militares, dobrar):
+    """Missão `c` (INI..FIM) coberta por um comissionamento fechado do
+    militar A; com `dois_militares`, também por um aberto do B (período
+    todo do mês, o fechamento dele ajusta `data_fc`).
+
+    `dobrar` deixa a diária duplicada no banco sem recalcular nada: o
+    cache da missão (congelada) fica com a tarifa antiga, como depois de
+    uma alteração de tarifa feita enquanto o comissionamento estava fechado.
+    Devolve o que o teste precisa para agir e conferir; tudo confirmado.
+    """
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        users = [UserFactory() for _ in range(2 if dois_militares else 1)]
+        setup.add_all(users)
+        await setup.flush()
+        uids = [u.id for u in users]
+        cid_a = await _comiss(setup, uids[0], fechar=True)
+        cid_b = await _comiss(setup, uids[1]) if dois_militares else None
+        mid = await _missao(setup, n_doc, INI, FIM, [(u, 'c') for u in uids])
+        for cid in (cid_a, cid_b):
+            if cid is not None:
+                await recalcular_cache_comiss(cid, setup)
+        diaria = await _diaria_de(setup, mid)
+        ref_id, valor_original = diaria.id, diaria.valor
+        if dobrar:
+            diaria.valor = valor_original * 2
+        corpo_a = await _corpo(setup, cid_a, status='aberto')
+        corpo_b = (
+            await _corpo(
+                setup, cid_b, status='fechado', data_fc=FIM.isoformat()
+            )
+            if dois_militares
+            else None
+        )
+        antes = await _custos(setup, mid)
+        await setup.commit()
+    return {
+        'uids': uids,
+        'cid_a': cid_a,
+        'cid_b': cid_b,
+        'mid': mid,
+        'ref_id': ref_id,
+        'valor_original': valor_original,
+        'corpo_a': corpo_a,
+        'corpo_b': corpo_b,
+        'antes': antes,
+    }
+
+
+async def _restaurar_diaria(engine, ref_id, valor_original):
+    async with AsyncSession(engine) as s:
+        ref = await s.get(DiariaValor, ref_id)
+        ref.valor = valor_original
+        await s.commit()
+
+
+async def _estado_final(engine, mid, *cids):
+    """Missão, histórico e (status, cache) de cada comissionamento, lidos
+    por uma sessão nova depois de tudo confirmado."""
+    async with AsyncSession(engine) as check:
+        custos = await _custos(check, mid)
+        historico = await _historico(check, mid)
+        comisses = {}
+        for cid in cids:
+            status = await check.scalar(
+                select(Comissionamento.status).where(Comissionamento.id == cid)
+            )
+            comisses[cid] = (status, await _cache(check, cid))
+    return custos, historico, comisses
+
+
+def _total(custos):
+    return Decimal(custos['totais']['cp|c']['total'])
+
+
+@pytest.mark.parametrize('primeiro', ['tarifa', 'reabertura'])
+async def test_reabrir_e_alterar_tarifa_concorrentes_nao_perdem_a_tarifa(
+    session, primeiro
+):
+    """A tarifa pega o lock exclusivo das referências; a reabertura, o
+    compartilhado (em `bloquear_missoes`). Uma espera a outra, em qualquer
+    ordem, e a missão descongelada termina com a tarifa nova.
+
+    - `tarifa`: a tarifa, parada na comissão, segura o lock; a missão ainda
+      está congelada e ela não a toca. A reabertura espera, depois recalcula
+      com a tarifa já confirmada (origem `reabertura`).
+    - `reabertura`: parada no militar, ela segura o lock compartilhado
+      (calcula com a tarifa antiga, que nada muda). A tarifa espera, depois
+      acha a missão já descongelada e a recalcula (origem `tarifa`)."""
+    engine = session.bind.engine
+    cen = await _cenario_concorrente(
+        engine, 9921, dois_militares=False, dobrar=False
+    )
+    uid, cid, mid = cen['uids'][0], cen['cid_a'], cen['mid']
+    total_antes = _total(cen['antes'])
+    novo_valor = cen['valor_original'] * 2
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine, expire_on_commit=False) as t,
+            AsyncSession(engine, expire_on_commit=False) as x,
+            AsyncSession(engine) as observer,
+        ):
+            ub, ator = await b.get(User, uid), await t.get(User, uid)
+            payload = ComissSchema.model_validate(cen['corpo_a'])
+            pid_b, pid_t, pid_x = await pid(b), await pid(t), await pid(x)
+            tasks = []
+            try:
+                tarifa = update_diaria_valor(
+                    cen['ref_id'],
+                    DiariaValorUpdate(valor=novo_valor),
+                    t,
+                    ator,
+                )
+                reabertura = update_cmto(cid, b, ub, '11gt', payload)
+                if primeiro == 'tarifa':
+                    await bloquear_comissionamentos([cid], x)
+                    tasks.append(t_task := asyncio.create_task(tarifa))
+                    await wait_for_database_lock(
+                        observer, pid_t, t_task, pid_x, tabela=COMISS
+                    )
+                    tasks.append(b_task := asyncio.create_task(reabertura))
+                    await wait_for_database_lock(
+                        observer,
+                        pid_b,
+                        b_task,
+                        pid_t,
+                        advisory=(NAMESPACE_LOCK_REFERENCIAS, 0),
+                    )
+                else:
+                    await bloquear_militar_comiss(uid, x)
+                    tasks.append(b_task := asyncio.create_task(reabertura))
+                    await wait_for_database_lock(
+                        observer, pid_b, b_task, pid_x, tabela=USERS
+                    )
+                    tasks.append(t_task := asyncio.create_task(tarifa))
+                    await wait_for_database_lock(
+                        observer,
+                        pid_t,
+                        t_task,
+                        pid_b,
+                        advisory=(NAMESPACE_LOCK_REFERENCIAS, 0),
+                    )
+                await x.rollback()
+                async with asyncio.timeout(20):
+                    resultados = await asyncio.gather(
+                        t_task, b_task, return_exceptions=True
+                    )
+            finally:
+                await encerrar(tasks)
+        assert not any(isinstance(r, BaseException) for r in resultados), (
+            resultados
+        )
+        custos, historico, comisses = await _estado_final(engine, mid, cid)
+        origem = 'reabertura' if primeiro == 'tarifa' else 'tarifa'
+        assert _total(custos) == total_antes * 2
+        assert custos['_meta']['origem'] == origem
+        assert [h.origem for h in historico] == [origem]
+        assert _total(custos) > total_antes
+        status, cache = comisses[cid]
+        assert status == 'aberto'
+        assert cache['vals_comp'] == str(total_antes * 2)
+        async with AsyncSession(engine) as check:
+            ref = await check.get(DiariaValor, cen['ref_id'])
+            assert ref.valor == novo_valor
+    finally:
+        await _restaurar_diaria(engine, cen['ref_id'], cen['valor_original'])
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, cen['uids'])
+
+
+async def test_reabrir_com_fechamento_de_outro_que_ja_cobre_a_missao(session):
+    """O comissionamento do outro militar fecha enquanto a reabertura espera
+    o militar dela: o fechamento não precisa de lock de missão, passa e
+    termina antes. A reabertura segue (nada a 409: o comissionamento do
+    outro já estava no conjunto travado) e a missão continua congelada, por
+    ele, com o custo que tinha — sem recálculo, sem histórico."""
+    engine = session.bind.engine
+    cen = await _cenario_concorrente(
+        engine, 9922, dois_militares=True, dobrar=True
+    )
+    uid_a, uid_b = cen['uids']
+    cid_a, cid_b, mid = cen['cid_a'], cen['cid_b'], cen['mid']
+    total_antes = _total(cen['antes'])
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine, expire_on_commit=False) as f,
+            AsyncSession(engine, expire_on_commit=False) as x,
+            AsyncSession(engine) as observer,
+        ):
+            ub, uf = await b.get(User, uid_a), await f.get(User, uid_b)
+            pid_b, pid_x = await pid(b), await pid(x)
+            tasks = []
+            try:
+                await bloquear_militar_comiss(uid_a, x)
+                tasks.append(
+                    b_task := asyncio.create_task(
+                        update_cmto(
+                            cid_a,
+                            b,
+                            ub,
+                            '11gt',
+                            ComissSchema.model_validate(cen['corpo_a']),
+                        )
+                    )
+                )
+                await wait_for_database_lock(
+                    observer, pid_b, b_task, pid_x, tabela=USERS
+                )
+                # A reabertura já travou referências (compartilhado), a
+                # missão e o militar A: o fechamento tem de passar por cima.
+                async with asyncio.timeout(15):
+                    await update_cmto(
+                        cid_b,
+                        f,
+                        uf,
+                        '11gt',
+                        ComissSchema.model_validate(cen['corpo_b']),
+                    )
+                await x.rollback()
+                async with asyncio.timeout(20):
+                    (resultado,) = await asyncio.gather(
+                        b_task, return_exceptions=True
+                    )
+            finally:
+                await encerrar(tasks)
+        assert not isinstance(resultado, BaseException), repr(resultado)
+        custos, historico, comisses = await _estado_final(
+            engine, mid, cid_a, cid_b
+        )
+        assert custos == cen['antes']
+        assert historico == []
+        assert comisses[cid_a][0] == 'aberto'
+        assert comisses[cid_b][0] == 'fechado'
+        assert comisses[cid_a][1]['vals_comp'] == str(total_antes)
+        assert comisses[cid_b][1]['vals_comp'] == str(total_antes)
+    finally:
+        await _restaurar_diaria(engine, cen['ref_id'], cen['valor_original'])
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, cen['uids'])
+
+
+async def test_fechar_outro_espera_a_reabertura_e_congela_o_recalculado(
+    session,
+):
+    """A reabertura já tem o comissionamento do outro militar travado (ele
+    cobre a missão) quando este tenta fechar: o fechamento espera, e só
+    então congela a missão, já recalculada com a tarifa vigente. Nenhum dos
+    dois falha (sem deadlock, sem 409).
+
+    A reabertura é parada na gravação da missão por uma trava de linha de
+    outra sessão, depois de ter travado os comissionamentos."""
+    engine = session.bind.engine
+    cen = await _cenario_concorrente(
+        engine, 9923, dois_militares=True, dobrar=True
+    )
+    uid_a, uid_b = cen['uids']
+    cid_a, cid_b, mid = cen['cid_a'], cen['cid_b'], cen['mid']
+    total_antes = _total(cen['antes'])
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine, expire_on_commit=False) as f,
+            AsyncSession(engine, expire_on_commit=False) as x,
+            AsyncSession(engine) as observer,
+        ):
+            ub, uf = await b.get(User, uid_a), await f.get(User, uid_b)
+            pid_b, pid_f, pid_x = await pid(b), await pid(f), await pid(x)
+            tasks = []
+            try:
+                await x.scalar(
+                    select(FragMis.id)
+                    .where(FragMis.id == mid)
+                    .with_for_update(key_share=True)
+                )
+                tasks.append(
+                    b_task := asyncio.create_task(
+                        update_cmto(
+                            cid_a,
+                            b,
+                            ub,
+                            '11gt',
+                            ComissSchema.model_validate(cen['corpo_a']),
+                        )
+                    )
+                )
+                await wait_for_database_lock(
+                    observer,
+                    pid_b,
+                    b_task,
+                    pid_x,
+                    tabela=FragMis.__table__.fullname,
+                )
+                tasks.append(
+                    f_task := asyncio.create_task(
+                        update_cmto(
+                            cid_b,
+                            f,
+                            uf,
+                            '11gt',
+                            ComissSchema.model_validate(cen['corpo_b']),
+                        )
+                    )
+                )
+                await wait_for_database_lock(
+                    observer, pid_f, f_task, pid_b, tabela=COMISS
+                )
+                await x.rollback()
+                async with asyncio.timeout(20):
+                    resultados = await asyncio.gather(
+                        b_task, f_task, return_exceptions=True
+                    )
+            finally:
+                await encerrar(tasks)
+        assert not any(isinstance(r, BaseException) for r in resultados), (
+            resultados
+        )
+        custos, historico, comisses = await _estado_final(
+            engine, mid, cid_a, cid_b
+        )
+        assert _total(custos) == total_antes * 2
+        assert custos['_meta']['origem'] == 'reabertura'
+        assert [h.origem for h in historico] == ['reabertura']
+        assert comisses[cid_a][0] == 'aberto'
+        assert comisses[cid_b][0] == 'fechado'
+        assert comisses[cid_a][1]['vals_comp'] == str(total_antes * 2)
+        assert comisses[cid_b][1]['vals_comp'] == str(total_antes * 2)
+    finally:
+        await _restaurar_diaria(engine, cen['ref_id'], cen['valor_original'])
+        async with AsyncSession(engine) as cleanup:
+            await cleanup_committed(cleanup, cen['uids'])
