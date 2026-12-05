@@ -11,7 +11,10 @@ __pycache__/
 *.so
 
 claude.MD
-/.claude/
+# .claude/ é local, exceto os links das skills das bibliotecas, criados por
+# `uvx library-skills` (ver ../docs/ai/rules/backend.md)
+/.claude/*
+!/.claude/skills/
 
 # github
 .github/*
