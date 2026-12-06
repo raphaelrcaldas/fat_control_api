@@ -256,27 +256,6 @@ async def require_active_org(active_org: ActiveOrgOptional) -> str:
 ActiveOrg = Annotated[str, Depends(require_active_org)]
 
 
-async def has_permission(
-    user: User,
-    session: AsyncSession,
-    resource: str,
-    action: str,
-) -> bool:
-    """Retorna True se o vínculo de SISTEMA do usuário tem a permissão.
-
-    Resolve sem org ativa, isto é, só o vínculo com `organizacao_id` NULL;
-    vínculo de unidade não conta. Para checar numa org, use
-    `has_org_permission`.
-    """
-    user_data = await get_user_roles(user.id, session)
-    if not user_data:
-        return False
-    return any(
-        perm['resource'] == resource and perm['name'] == action
-        for perm in user_data.get('perms', [])
-    )
-
-
 async def has_org_permission(
     user: User,
     session: AsyncSession,
@@ -318,8 +297,6 @@ def permission_checker(resource: str, action: str):
             return user
 
         # Checa a permissão no MESMO vínculo resolvido pela org ativa.
-        # `has_permission` re-consultaria sem org (só o vínculo de
-        # sistema) e não enxergaria o grant da org ativa.
         allowed = any(
             perm['resource'] == resource and perm['name'] == action
             for perm in roles.get('perms', [])
@@ -336,36 +313,11 @@ def permission_checker(resource: str, action: str):
 
 
 def _deny_access(resource: str, action: str) -> None:
-    """Levanta o 403 dos guards `ensure_permission_or_owner` e
-    `ensure_org_permission_or_owner`, com um único formato de erro."""
+    """Levanta o 403 de `ensure_org_permission_or_owner`."""
     raise HTTPException(
         status_code=HTTPStatus.FORBIDDEN,
         detail=f'Permissão negada: {resource}.{action}',
     )
-
-
-async def ensure_permission_or_owner(
-    user: User,
-    session: AsyncSession,
-    resource: str,
-    action: str,
-    owner_id: int,
-) -> None:
-    """Permite a ação se o usuário é o dono OU tem a permissão no sistema.
-
-    A permissão é a do vínculo de SISTEMA (ver `has_permission`).
-
-    Use em endpoints self-service onde a propriedade do recurso só é
-    conhecida após carregar o registro ou ler o body. Para rotas
-    administrativas puras, prefira `Depends(permission_checker(...))`.
-    """
-    if user.id == owner_id:
-        return
-
-    if await has_permission(user, session, resource, action):
-        return
-
-    _deny_access(resource, action)
 
 
 async def ensure_org_permission_or_owner(
@@ -378,9 +330,8 @@ async def ensure_org_permission_or_owner(
 ) -> None:
     """Libera a ação se o usuário é o dono OU tem a permissão na org ativa.
 
-    Versão org-scoped de `ensure_permission_or_owner`: usa
-    `has_org_permission` (não `has_permission`), então NÃO empresta grants
-    de outra unidade. Uso típico: leituras self-service que o portal FatBird
+    Usa `has_org_permission`, então NÃO empresta grants de outra unidade.
+    Uso típico: leituras self-service que o portal FatBird
     consome — o próprio militar vê o seu dado sem role; terceiros exigem a
     permissão no vínculo da org ativa (admin tem bypass). `owner_id=None`
     representa "sem dono definido" (ex.: consulta ampla, sem filtro por

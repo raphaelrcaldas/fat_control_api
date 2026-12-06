@@ -32,13 +32,11 @@ from fcontrol_api.models.shared.users import User
 from fcontrol_api.security import (
     AdminScope,
     create_access_token,
-    ensure_permission_or_owner,
     get_active_org,
     get_admin_scope,
     get_current_user,
     get_password_hash,
     has_org_permission,
-    has_permission,
     permission_checker,
     require_active_org,
     require_admin,
@@ -476,46 +474,6 @@ class TestActiveOrgDeps:
 
 
 # --------------------------------------------------------------------------- #
-# has_permission (só o vínculo de sistema, sem org ativa)
-# --------------------------------------------------------------------------- #
-class TestHasPermission:
-    async def test_true_with_grant(self, session):
-        user = await make_user(session)
-        await grant(session, 'editor', 'docs', 'edit', org=None, user=user)
-        assert await has_permission(user, session, 'docs', 'edit') is True
-
-    async def test_false_without_grant(self, session):
-        user = await make_user(session)
-        await bind_role(session, user, 'user', org=None)
-        assert await has_permission(user, session, 'docs', 'edit') is False
-
-    async def test_false_when_no_role(self, session):
-        user = await make_user(session)
-        assert await has_permission(user, session, 'docs', 'edit') is False
-
-    async def test_false_with_grant_only_in_unit(self, session):
-        """Grant só de unidade não vale: só o vínculo de sistema é lido."""
-        user = await make_user(session)
-        await grant(session, 'editor', 'docs', 'edit', org='11gt', user=user)
-        assert await has_permission(user, session, 'docs', 'edit') is False
-
-    async def test_false_when_roles_falsy(self, session, monkeypatch):
-        """Guard defensivo: se `get_user_roles` devolver falsy, nega.
-
-        Hoje `get_user_roles` sempre retorna dict populado (truthy), então
-        este ramo é inalcançável com dados reais; o teste documenta a
-        null-safety caso o contrato mude.
-        """
-        user = await make_user(session)
-
-        async def _none(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr('fcontrol_api.security.get_user_roles', _none)
-        assert await has_permission(user, session, 'docs', 'edit') is False
-
-
-# --------------------------------------------------------------------------- #
 # has_org_permission (escopado à org ativa; admin tem bypass)
 # --------------------------------------------------------------------------- #
 class TestHasOrgPermission:
@@ -622,33 +580,4 @@ class TestPermissionChecker:
 
         with pytest.raises(HTTPException) as exc:
             await checker(session, '11gt', user)
-        assert exc.value.status_code == HTTPStatus.FORBIDDEN
-
-
-# --------------------------------------------------------------------------- #
-# ensure_permission_or_owner (dono OU permissão)
-# --------------------------------------------------------------------------- #
-class TestEnsurePermissionOrOwner:
-    async def test_owner_allowed_without_permission(self, session):
-        user = await make_user(session)
-        # dono do próprio recurso: não exige grant nenhum
-        await ensure_permission_or_owner(
-            user, session, 'users', 'update', owner_id=user.id
-        )
-
-    async def test_non_owner_with_permission_allowed(self, session):
-        user = await make_user(session)
-        await grant(session, 'editor', 'users', 'update', org=None, user=user)
-        await ensure_permission_or_owner(
-            user, session, 'users', 'update', owner_id=user.id + 1000
-        )
-
-    async def test_non_owner_without_permission_forbidden(self, session):
-        user = await make_user(session)
-        await bind_role(session, user, 'user', org=None)
-
-        with pytest.raises(HTTPException) as exc:
-            await ensure_permission_or_owner(
-                user, session, 'users', 'update', owner_id=user.id + 1000
-            )
         assert exc.value.status_code == HTTPStatus.FORBIDDEN

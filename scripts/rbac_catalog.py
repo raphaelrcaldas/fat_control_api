@@ -30,9 +30,7 @@ CATALOGO = RAIZ / 'rbac-resources.json'
 # e é por isso que assinatura nova exige uma linha aqui.
 GUARDS = {
     'permission_checker': 0,
-    'has_permission': 2,
     'has_org_permission': 3,
-    'ensure_permission_or_owner': 2,
     'ensure_org_permission_or_owner': 3,
 }
 
