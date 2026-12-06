@@ -101,9 +101,8 @@ async def test_read_users_me_without_role_returns_none(
     """
     Testa que usuário sem role cadastrada retorna role=None.
 
-    Este teste cobre a linha 37 de fcontrol_api/services/auth.py
-    onde get_user_roles retorna role_data com role=None quando
-    o usuário não possui nenhuma role cadastrada.
+    `get_user_roles` devolve role nula e nenhuma permissão quando o
+    usuário não tem vínculo na org ativa.
     """
     user, _ = users
     # Cria token sem garantir role (ensure_role=False)

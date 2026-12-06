@@ -39,12 +39,13 @@ async def test_delete_user_success(
     assert db_user is None
 
 
-async def test_delete_user_without_permission_fails(client, users, make_token):
-    """Testa que usuário sem permissão recebe 403."""
+async def test_delete_user_without_permission_fails(
+    client, users, conceder, make_org_token
+):
+    """Vínculo na org com outra ação de `users` não basta para excluir."""
     user, other_user = users
-    # ensure_role=False: sem a role default (admin), o usuário fica de fato
-    # sem permissão de delete.
-    token = await make_token(user, ensure_role=False)
+    await conceder(user, 'users', 'view')
+    token = await make_org_token(user)
 
     response = await client.delete(
         f'/users/{other_user.id}',
@@ -52,6 +53,7 @@ async def test_delete_user_without_permission_fails(client, users, make_token):
     )
 
     assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == 'Permissão negada: users.delete'
 
 
 async def test_delete_user_self_deletion_fails(
