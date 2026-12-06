@@ -4,10 +4,15 @@ Testes para o endpoint PUT /ops/trips/{id}.
 Este endpoint atualiza um tripulante existente.
 """
 
+import json
+from datetime import date
 from http import HTTPStatus
 
 import pytest
+from sqlalchemy import select
 
+from fcontrol_api.models.security.logs import UserActionLog
+from fcontrol_api.models.shared.tripulantes import Tripulante
 from tests.factories import TripFactory
 
 pytestmark = pytest.mark.anyio
@@ -266,9 +271,10 @@ async def test_update_trip_without_authentication_fails(client, trip):
 
 
 async def test_update_trip_without_permission_forbidden(
-    client, trip, token_sem_perm
+    client, session, trip, token_sem_perm
 ):
-    """Sem grant trips.update na org ativa → 403."""
+    """Sem grant trips.update na org ativa → 403, sem tocar no registro."""
+    trig_antes = trip.trig
     response = await client.put(
         f'/ops/trips/{trip.id}',
         headers={'Authorization': f'Bearer {token_sem_perm}'},
@@ -282,6 +288,7 @@ async def test_update_trip_without_permission_forbidden(
         },
     )
     assert response.status_code == HTTPStatus.FORBIDDEN
+    assert (await _reler(session, trip.id)).trig == trig_antes
 
 
 async def test_update_trip_missing_active_org_fails(
@@ -306,7 +313,9 @@ async def test_update_trip_missing_active_org_fails(
 async def test_update_trip_cross_org_404(client, session, users, token):
     """Tripulante de outra org não é atualizável (escopo por uae) → 404."""
     _, other = users
-    foreign = TripFactory(user_id=other.id, uae='1gt')
+    foreign = TripFactory(
+        user_id=other.id, uae='1gt', trig='ZZZ', proj='c-130'
+    )
     session.add(foreign)
     await session.commit()
     await session.refresh(foreign)
@@ -324,3 +333,186 @@ async def test_update_trip_cross_org_404(client, session, users, token):
         },
     )
     assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json()['message'] == 'Tripulante não encontrado'
+    db = await _reler(session, foreign.id)
+    assert (db.trig, db.proj, db.uae) == ('ZZZ', 'c-130', '1gt')
+
+
+def _put_payload(**campos):
+    return {
+        'trig': 'abc',
+        'active': True,
+        'func': 'pil',
+        'oper': 'op',
+        'proj': 'kc-390',
+        'data_op': '2020-01-15',
+        **campos,
+    }
+
+
+async def _mk_trip(session, user, **campos):
+    padrao = {
+        'trig': 'AAA',
+        'func': 'pil',
+        'oper': 'op',
+        'proj': 'kc-390',
+        'data_op': date(2020, 1, 15),
+    }
+    trip = TripFactory(user_id=user.id, **{**padrao, **campos})
+    session.add(trip)
+    await session.commit()
+    return trip
+
+
+async def _reler(session, trip_id):
+    return await session.get(Tripulante, trip_id, populate_existing=True)
+
+
+async def _logs(session, trip_id):
+    return list(
+        await session.scalars(
+            select(UserActionLog).where(
+                UserActionLog.resource == 'ops.tripulantes',
+                UserActionLog.resource_id == trip_id,
+                UserActionLog.action == 'patch',
+            )
+        )
+    )
+
+
+async def test_update_trip_persiste_todos_os_campos_e_loga_o_diff(
+    client, session, users, token
+):
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(
+            trig='xyz', func='oe', oper='al', data_op=None, active=False
+        ),
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    db = await _reler(session, trip.id)
+    assert (db.trig, db.func, db.oper, db.data_op, db.active) == (
+        'XYZ',
+        'oe',
+        'al',
+        None,
+        False,
+    )
+    assert db.uae == '11gt'
+    (log,) = await _logs(session, trip.id)
+    assert json.loads(log.before) == {
+        'trig': 'AAA',
+        'active': True,
+        'func': 'pil',
+        'oper': 'op',
+        'data_op': '2020-01-15',
+    }
+    assert json.loads(log.after) == {
+        'trig': 'XYZ',
+        'active': False,
+        'func': 'oe',
+        'oper': 'al',
+        'data_op': None,
+    }
+
+
+async def test_update_trip_identico_ao_persistido_nao_loga(
+    client, session, users, token
+):
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(trig='aaa'),
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert await _logs(session, trip.id) == []
+
+
+async def test_update_trip_funcao_nao_operada_400_e_preserva(
+    client, session, users, token
+):
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(trig='bbb', func='zz'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json()['message'] == 'Função não operada pela organização'
+    db = await _reler(session, trip.id)
+    assert (db.trig, db.func) == ('AAA', 'pil')
+    assert await _logs(session, trip.id) == []
+
+
+async def test_update_trip_projeto_de_outra_org_400_e_preserva(
+    client, session, users, token
+):
+    """'c-130' existe, mas só a '1gt' o opera."""
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(trig='bbb', proj='c-130'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto não disponível para a organização'
+    )
+    db = await _reler(session, trip.id)
+    assert (db.trig, db.proj) == ('AAA', 'kc-390')
+    assert await _logs(session, trip.id) == []
+
+
+async def test_update_trip_projeto_inexistente_400(
+    client, session, users, token
+):
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(proj='nao-existe'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto não disponível para a organização'
+    )
+
+
+async def test_update_trip_trigrama_de_outra_org_nao_conflita(
+    client, session, users, token
+):
+    user, other = users
+    trip = await _mk_trip(session, user)
+    session.add(
+        TripFactory(user_id=other.id, uae='1gt', trig='NEW', proj='c-130')
+    )
+    await session.commit()
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(trig='new'),
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert (await _reler(session, trip.id)).trig == 'NEW'

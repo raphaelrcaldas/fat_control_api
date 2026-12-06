@@ -4,10 +4,14 @@ Testes para o endpoint POST /ops/trips/.
 Este endpoint cria um novo tripulante.
 """
 
+from datetime import date
 from http import HTTPStatus
 
 import pytest
+from sqlalchemy import select
 
+from fcontrol_api.models.security.logs import UserActionLog
+from fcontrol_api.models.shared.tripulantes import Tripulante
 from tests.factories import TripFactory, UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -370,3 +374,167 @@ async def test_create_trip_without_authentication_fails(client):
     response = await client.post('/ops/trips/', json=trip_data)
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+
+def _payload(user_id, **campos):
+    return {
+        'user_id': user_id,
+        'trig': 'prj',
+        'active': True,
+        'func': 'pil',
+        'oper': 'op',
+        'proj': 'kc-390',
+        'data_op': '2020-01-15',
+        **campos,
+    }
+
+
+async def _trips_do_usuario(session, user_id):
+    return list(
+        await session.scalars(
+            select(Tripulante)
+            .where(Tripulante.user_id == user_id)
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+async def test_create_trip_persiste_na_org_ativa_e_loga(
+    client, session, users, token
+):
+    """O vínculo nasce na org do token (não do corpo) e deixa auditoria."""
+    ator, _ = users
+    user = UserFactory()
+    session.add(user)
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_payload(user.id),
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    (trip,) = await _trips_do_usuario(session, user.id)
+    assert trip.uae == '11gt'
+    assert trip.trig == 'PRJ'
+    assert trip.func == 'pil'
+    assert trip.proj == 'kc-390'
+    assert trip.data_op == date(2020, 1, 15)
+    assert response.json()['data']['user_id'] == user.id
+
+    (log,) = (
+        await session.scalars(
+            select(UserActionLog).where(
+                UserActionLog.resource == 'ops.tripulantes',
+                UserActionLog.resource_id == trip.id,
+                UserActionLog.action == 'create',
+            )
+        )
+    ).all()
+    assert log.user_id == ator.id
+
+
+async def test_create_trip_projeto_de_outra_org_400_e_nao_grava(
+    client, session, token
+):
+    """'c-130' existe, mas só a '1gt' o opera: a '11gt' não cadastra."""
+    user = UserFactory()
+    session.add(user)
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_payload(user.id, proj='c-130'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto não disponível para a organização'
+    )
+    assert await _trips_do_usuario(session, user.id) == []
+
+
+async def test_create_trip_projeto_inexistente_400_e_nao_grava(
+    client, session, token
+):
+    user = UserFactory()
+    session.add(user)
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_payload(user.id, proj='nao-existe'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto não disponível para a organização'
+    )
+    assert await _trips_do_usuario(session, user.id) == []
+
+
+async def test_create_trip_trigrama_de_outra_org_nao_conflita(
+    client, session, token
+):
+    """Unicidade do trigrama é por org: 'PRJ' na '1gt' não barra a '11gt'."""
+    outro = UserFactory(unidade='1gt')
+    novo = UserFactory()
+    session.add_all([outro, novo])
+    await session.flush()
+    session.add(
+        TripFactory(user_id=outro.id, uae='1gt', trig='PRJ', proj='c-130')
+    )
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_payload(novo.id),
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+
+
+async def test_create_trip_mesmo_usuario_em_outra_org_nao_conflita(
+    client, session, token
+):
+    """O mesmo militar pode ter vínculo em duas orgs (checa por uae)."""
+    user = UserFactory()
+    session.add(user)
+    await session.flush()
+    session.add(
+        TripFactory(user_id=user.id, uae='1gt', trig='ZZZ', proj='c-130')
+    )
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_payload(user.id),
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    ufs = sorted(t.uae for t in await _trips_do_usuario(session, user.id))
+    assert ufs == ['11gt', '1gt']
+
+
+async def test_create_trip_sem_permissao_403_e_nao_grava(
+    client, session, token_sem_perm
+):
+    user = UserFactory()
+    session.add(user)
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token_sem_perm}'},
+        json=_payload(user.id),
+    )
+
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert await _trips_do_usuario(session, user.id) == []

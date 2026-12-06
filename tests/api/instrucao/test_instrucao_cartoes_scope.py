@@ -8,6 +8,7 @@ do tripulante fora da org).
 from http import HTTPStatus
 
 import pytest
+from sqlalchemy import select
 
 from fcontrol_api.models.instrucao.cartoes import Cartao
 from fcontrol_api.models.security.resources import UserRole
@@ -55,11 +56,35 @@ async def _mk_user_cartao(session, *, unidade):
     return user, cartao
 
 
-async def test_delete_cross_org_404(client, trip_1gt, token):
+async def test_delete_cross_org_404_e_preserva(
+    client, session, trip_1gt, token
+):
+    session.add(
+        Cartao(
+            user_id=trip_1gt.user_id,
+            ptai_validade=None,
+            tai_s_validade=None,
+            tai_s1_validade=None,
+            cvi_validade=None,
+            hab_espanhol=None,
+            val_espanhol=None,
+            hab_ingles=None,
+            val_ingles=None,
+        )
+    )
+    await session.commit()
+
     resp = await client.delete(f'{URL}{trip_1gt.id}', headers=_auth(token))
     assert resp.status_code == HTTPStatus.NOT_FOUND
     # Escopo (tripulante fora da org), não rota inexistente ('Not Found').
     assert resp.json()['message'] == 'Tripulante não encontrado'
+    # O cartão da outra org segue no banco.
+    cartao = await session.scalar(
+        select(Cartao)
+        .where(Cartao.user_id == trip_1gt.user_id)
+        .execution_options(populate_existing=True)
+    )
+    assert cartao is not None
 
 
 async def test_orfaos_escopado_por_org(client, session, token):

@@ -17,7 +17,9 @@ Tokens — são três posturas de autorização, e o nome diz qual é:
   Para as rotas `/admin/*` e para provar o 400 do `ActiveOrg`.
 
 Para tokens fora desse padrão (outra org, outro usuário, sem role) use os
-factories `make_org_token` / `make_token`.
+factories `make_org_token` / `make_token`. Para o gate granular (vínculo
+não-admin com só algumas ações de um recurso) use `conceder` e depois
+`make_org_token`.
 """
 
 import base64
@@ -31,10 +33,17 @@ from sqlalchemy.orm import selectinload
 
 from fcontrol_api.app import app
 from fcontrol_api.database import get_session
-from fcontrol_api.models.security.resources import UserRole
+from fcontrol_api.models.security.resources import (
+    Permissions,
+    Resources,
+    RolePermissions,
+    UserRole,
+)
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.security import create_access_token, get_password_hash
 from tests.factories import OAuth2ClientFactory, UserFactory
+
+ROLE_USER = 2  # não-admin, sem grants no seed de teste
 
 
 @pytest.fixture
@@ -302,6 +311,81 @@ async def token(users, session, make_org_token):
 
 
 @pytest.fixture
+def conceder(session):
+    """
+    Factory que concede ações de um recurso a um usuário não-admin na '11gt'.
+
+    O token admin bypassa o RBAC; para provar que o gate existe (ou que uma
+    ação específica basta), o teste precisa de um vínculo não-admin com só
+    algumas permissões. A role `ROLE_USER` (id=2) não tem grants no seed de
+    teste: o factory cria o recurso e as permissões se faltarem, liga-as à
+    role e vincula o usuário a ela na org '11gt'. Depois emita o token com
+    `make_org_token(user, active_org='11gt')`.
+
+    Uso:
+        async def test_gate(client, session, users, conceder, make_org_token):
+            _, other = users
+            await conceder(other, 'seg_voo.crm', 'create')
+            tok = await make_org_token(other, active_org='11gt')
+
+    Args:
+        user: Objeto User que receberá o vínculo
+        resource_name: Nome do recurso (ex.: 'seg_voo.crm')
+        *acoes: Ações concedidas (ex.: 'create', 'update')
+    """
+
+    async def _conceder(user, resource_name, *acoes):
+        resource = await session.scalar(
+            select(Resources).where(Resources.name == resource_name)
+        )
+        if not resource:
+            resource = Resources(name=resource_name, description=resource_name)
+            session.add(resource)
+            await session.flush()
+        for acao in acoes:
+            perm = await session.scalar(
+                select(Permissions).where(
+                    Permissions.resource_id == resource.id,
+                    Permissions.name == acao,
+                )
+            )
+            if not perm:
+                perm = Permissions(
+                    resource_id=resource.id,
+                    name=acao,
+                    description=f'{acao} {resource_name}',
+                )
+                session.add(perm)
+                await session.flush()
+            existe = await session.scalar(
+                select(RolePermissions).where(
+                    RolePermissions.role_id == ROLE_USER,
+                    RolePermissions.permission_id == perm.id,
+                )
+            )
+            if not existe:
+                session.add(
+                    RolePermissions(role_id=ROLE_USER, permission_id=perm.id)
+                )
+        vinculo = await session.scalar(
+            select(UserRole).where(
+                UserRole.user_id == user.id,
+                UserRole.role_id == ROLE_USER,
+                UserRole.organizacao_id == '11gt',
+            )
+        )
+        if not vinculo:
+            session.add(
+                UserRole(
+                    user_id=user.id, role_id=ROLE_USER, organizacao_id='11gt'
+                )
+            )
+        await session.commit()
+
+    return _conceder
+
+
+@pytest.fixture
 def make_token(session):
     """
     Factory fixture para criar tokens JWT customizados.
@@ -375,3 +459,18 @@ def generate_pkce_pair():
     sha256_hash = hashlib.sha256(code_verifier).digest()
     code_challenge = base64.urlsafe_b64encode(sha256_hash).rstrip(b'=')
     return code_verifier.decode(), code_challenge.decode()
+
+
+@pytest.fixture
+async def ator(users):
+    """Usuário sem vínculo; `conceder` cria o vínculo não-admin na '11gt'."""
+    _, other = users
+    return other
+
+
+@pytest.fixture
+def token_ator(ator, make_org_token):
+    async def _tok():
+        return await make_org_token(ator, active_org='11gt')
+
+    return _tok

@@ -8,6 +8,7 @@ from datetime import date
 from http import HTTPStatus
 
 import pytest
+from sqlalchemy import select
 
 from fcontrol_api.models.security.resources import UserRole
 from fcontrol_api.models.seg_voo.crm import CrmCertificado
@@ -64,12 +65,21 @@ async def test_get_by_user_cross_org_retorna_none(client, trip_crm_1gt, token):
     assert resp.json()['data'] is None
 
 
-async def test_delete_cross_org_404(client, trip_crm_1gt, token):
-    _, trip = trip_crm_1gt
+async def test_delete_cross_org_404_e_preserva(
+    client, session, trip_crm_1gt, token
+):
+    user, trip = trip_crm_1gt
     resp = await client.delete(f'{URL}{trip.id}', headers=_auth(token))
     assert resp.status_code == HTTPStatus.NOT_FOUND
     # Escopo (tripulante fora da org), não rota inexistente ('Not Found').
     assert resp.json()['message'] == 'Tripulante não encontrado'
+    # O certificado da outra org segue no banco.
+    crm = await session.scalar(
+        select(CrmCertificado)
+        .where(CrmCertificado.user_id == user.id)
+        .execution_options(populate_existing=True)
+    )
+    assert crm is not None
 
 
 async def test_orfaos_escopado_por_org(client, session, token):
@@ -117,6 +127,13 @@ async def test_list_sem_view_403(client, user_token_11gt):
     """Sem 'crm.view' (e não-admin) a listagem é negada."""
     _, tok = user_token_11gt
     resp = await client.get(URL, headers=_auth(tok))
+    assert resp.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_orfaos_sem_view_403(client, user_token_11gt):
+    """Sem 'crm.view' o resumo de órfãos é negado."""
+    _, tok = user_token_11gt
+    resp = await client.get(ORFAOS_URL, headers=_auth(tok))
     assert resp.status_code == HTTPStatus.FORBIDDEN
 
 
