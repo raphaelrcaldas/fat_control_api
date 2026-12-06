@@ -142,18 +142,19 @@ async def test_set_funcoes_org_exige_admin_da_org(client, token_sem_perm):
 
 
 async def test_set_funcoes_org_nao_afeta_outra_unidade(
-    client, session, users, make_org_token
+    client, users, token, make_org_token, vincular_sem_permissao
 ):
     """Escrita do admin do 11gt não toca no conjunto do 1gt."""
     user, _ = users
-    token_11gt = await make_org_token(user, active_org='11gt')
+    await vincular_sem_permissao(user, '1gt')
     token_1gt = await make_org_token(user, active_org='1gt')
 
-    await client.put(
+    put = await client.put(
         '/config/funcoes',
-        headers=_auth(token_11gt),
+        headers=_auth(token),
         json={'funcoes': [{'cod': 'pil'}]},
     )
+    assert put.status_code == HTTPStatus.OK
 
     response = await client.get('/config/funcoes', headers=_auth(token_1gt))
     codigos = [f['cod'] for f in response.json()['data']]

@@ -77,15 +77,20 @@ async def trip_token(trip_user):
 
 
 @pytest.fixture
-async def trip_token_client(trip_user):
+async def trip_token_client(trip_user, vincular_sem_permissao):
     """MESMO militar, MESMO vínculo — só o portal muda, para o `client`.
 
     Existe para isolar o prazo mínimo numa variável só: o par
     `trip_token`/`trip_token_client` difere apenas no `app_client`, então
     um teste que passe num e falhe no outro só pode estar reagindo ao
     portal, e não a role, org ou dono.
+
+    Só o portal muda: o `client` exige vínculo (`UserRole`) na org ativa, e
+    o tripulante não tem um — a fixture cria o vínculo `sem_permissao`, sem
+    grants, para o `ActiveOrg` passar e a rota decidir por role/dono.
     """
     user, _ = trip_user
+    await vincular_sem_permissao(user, ORG)
     return _token(user, 'client')
 
 

@@ -464,13 +464,54 @@ class TestActiveOrgDeps:
     async def test_get_active_org_none_when_absent(self):
         assert await get_active_org(make_request()) is None
 
-    async def test_require_active_org_returns_value(self):
-        assert await require_active_org('11gt') == '11gt'
+    async def test_require_active_org_returns_value(self, session):
+        user = await make_user(session)
+        await bind_role(session, user, 'user', org='11gt')
+        result = await require_active_org(
+            request=make_request(app_client=None),
+            session=session,
+            active_org='11gt',
+            user=user,
+        )
+        assert result == '11gt'
 
-    async def test_require_active_org_none_raises_400(self):
+    async def test_require_active_org_none_raises_400(self, session):
+        user = await make_user(session)
+        await bind_role(session, user, 'user', org='11gt')
         with pytest.raises(HTTPException) as exc:
-            await require_active_org(None)
+            await require_active_org(
+                request=make_request(app_client=None),
+                session=session,
+                active_org=None,
+                user=user,
+            )
         assert exc.value.status_code == HTTPStatus.BAD_REQUEST
+
+    async def test_require_active_org_sem_vinculo_na_org_403(self, session):
+        user = await make_user(session)
+        await bind_role(session, user, 'user', org='1gt')
+        with pytest.raises(HTTPException) as exc:
+            await require_active_org(
+                request=make_request(app_client=None),
+                session=session,
+                active_org='11gt',
+                user=user,
+            )
+        assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
+
+    async def test_require_active_org_fatbird_exige_lotacao(self, session):
+        user = await make_user(session)
+        await bind_role(session, user, 'user', org='11gt')
+        with pytest.raises(HTTPException) as exc:
+            await require_active_org(
+                request=make_request(app_client='fatbird'),
+                session=session,
+                active_org='11gt',
+                user=user,
+            )
+        assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
 
 
 # --------------------------------------------------------------------------- #

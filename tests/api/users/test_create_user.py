@@ -140,7 +140,7 @@ async def test_create_user_erro_validacao_identifica_campo(
 
 
 async def test_create_user_without_permission_fails(
-    client, users, make_org_token
+    client, users, make_org_token, vincular_sem_permissao
 ):
     """
     Testa que usuário sem permissão não pode criar usuários.
@@ -148,6 +148,8 @@ async def test_create_user_without_permission_fails(
     user, _ = users
     # ensure_role=False: o teste valida ausência de permissão, então NÃO
     # pode receber a role default (admin) que make_org_token atribuiria.
+    # O vínculo sem grants faz o `ActiveOrg` passar e o teste chegar ao gate.
+    await vincular_sem_permissao(user)
     token = await make_org_token(user, ensure_role=False)
 
     user_data = {

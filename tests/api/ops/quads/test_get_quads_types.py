@@ -101,7 +101,7 @@ async def test_get_quads_types_type_has_funcs_list(client, token_sem_perm):
 
 
 async def test_get_quads_types_scoped_by_active_org(
-    client, users, token_sem_perm, make_org_token
+    client, users, token_sem_perm, make_org_token, vincular_sem_permissao
 ):
     """Testa que o escopo segue a org ativa do token, não um query param.
 
@@ -109,6 +109,7 @@ async def test_get_quads_types_scoped_by_active_org(
     lista vazia, enquanto o '11gt' enxerga os grupos.
     """
     user, _ = users
+    await vincular_sem_permissao(user, '1gt')
     token_1gt = await make_org_token(user, active_org='1gt')
 
     response_11gt = await client.get(

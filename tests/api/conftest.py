@@ -11,15 +11,19 @@ Tokens — são três posturas de autorização, e o nome diz qual é:
 
 - `token`: org ativa '11gt' + admin NA org (bypass). O caso comum, para
   exercitar o acesso concedido no data-plane.
-- `token_sem_perm`: org ativa '11gt', sem permissão nenhuma nela. Para
-  exercitar a negação (403) — passa do `ActiveOrg` e morre no gate.
+- `token_sem_perm`: org ativa '11gt', com vínculo na org mas sem grant
+  nenhum (role `sem_permissao`). Para exercitar a negação (403) — passa do
+  `ActiveOrg` (que revalida o vínculo) e morre no gate.
 - `token_sistema`: sem `active_org` (contexto Sistema), admin de sistema.
   Para as rotas `/admin/*` e para provar o 400 do `ActiveOrg`.
 
 Para tokens fora desse padrão (outra org, outro usuário, sem role) use os
-factories `make_org_token` / `make_token`. Para o gate granular (vínculo
-não-admin com só algumas ações de um recurso) use `conceder` e depois
-`make_org_token`.
+factories `make_org_token` / `make_token`. O `make_org_token` NÃO cria
+vínculo na org do token: o `ActiveOrg` revalida o vínculo a cada requisição
+(403 `ORG_ACCESS_REVOKED`), então token de outra org exige criar o vínculo
+antes (`vincular_sem_permissao` ou um `UserRole` explícito). Para o gate
+granular (vínculo não-admin com só algumas ações de um recurso) use
+`conceder` e depois `make_org_token`.
 """
 
 import base64
@@ -37,6 +41,7 @@ from fcontrol_api.models.security.resources import (
     Permissions,
     Resources,
     RolePermissions,
+    Roles,
     UserRole,
 )
 from fcontrol_api.models.shared.users import User
@@ -199,9 +204,17 @@ def make_org_token(session):
     usuário que não o primeiro da fixture `users`, ou sem role
     (`ensure_role=False`). Para o caso comum use a fixture `token`.
 
+    O factory NÃO cria vínculo na `active_org` (nem lotação, com
+    `client_id='fatbird'`): o `ActiveOrg` revalida o acesso a cada
+    requisição e, sem vínculo, a rota responde 403 `ORG_ACCESS_REVOKED`.
+    Crie o vínculo antes (`vincular_sem_permissao` ou `UserRole` explícito).
+
     Uso:
-        async def test_cross_org(client, users, make_org_token):
+        async def test_cross_org(
+            client, users, make_org_token, vincular_sem_permissao
+        ):
             _, other = users
+            await vincular_sem_permissao(other, '1gt')
             token_1gt = await make_org_token(other, active_org='1gt')
 
     Args:
@@ -246,18 +259,66 @@ def make_org_token(session):
 
 
 @pytest.fixture
-async def token_sem_perm(users, make_org_token):
+def vincular_sem_permissao(session):
     """
-    Token com org ativa '11gt' mas SEM permissão alguma nessa org.
+    Factory que vincula o usuário a uma org com a role `sem_permissao`.
+
+    A role não tem grant algum: o vínculo satisfaz o `ActiveOrg` (que
+    revalida o acesso à org a cada requisição) sem conceder permissão. Não
+    use `ROLE_USER` aqui — ela recebe grants de `conceder`. Se o usuário já
+    tem vínculo na org (a constraint `uq_user_roles_user_org` permite um por
+    org), o factory não mexe nele.
+
+    Uso:
+        async def test_outra_org(
+            client, users, make_org_token, vincular_sem_permissao
+        ):
+            user, _ = users
+            await vincular_sem_permissao(user, '1gt')
+            tok = await make_org_token(user, active_org='1gt')
+    """
+
+    async def _vincular(user, org='11gt'):
+        role = await session.scalar(
+            select(Roles).where(Roles.name == 'sem_permissao')
+        )
+        if not role:
+            role = Roles(
+                name='sem_permissao',
+                description='Vínculo sem grants (testes)',
+            )
+            session.add(role)
+            await session.flush()
+        existe = await session.scalar(
+            select(UserRole).where(
+                UserRole.user_id == user.id,
+                UserRole.organizacao_id == org,
+            )
+        )
+        if not existe:
+            session.add(
+                UserRole(user_id=user.id, role_id=role.id, organizacao_id=org)
+            )
+        await session.commit()
+
+    return _vincular
+
+
+@pytest.fixture
+async def token_sem_perm(users, make_org_token, vincular_sem_permissao):
+    """
+    Token com org ativa '11gt', vínculo na org mas SEM permissão alguma.
 
     O vínculo admin que o factory cria não tem organização
     (`organizacao_id` NULL), e o `permission_checker` resolve a role pela org
     ativa (`organizacao_id IS NOT DISTINCT FROM active_org`) — logo o vínculo
-    de Sistema não casa com a '11gt' e o usuário chega sem nenhuma permissão.
+    de Sistema não casa com a '11gt'. O vínculo na '11gt' (role
+    `sem_permissao`, sem grants) é o que o `ActiveOrg` exige: o usuário passa
+    dele e chega ao gate sem nenhuma permissão.
 
-    É a postura para testar **negação**: satisfaz o `ActiveOrg` (não dá 400)
-    e chega até o gate, que responde 403. Para o acesso concedido use
-    `token`.
+    É a postura para testar **negação**: satisfaz o `ActiveOrg` (não dá 400
+    nem `ORG_ACCESS_REVOKED`) e chega até o gate, que responde 403. Para o
+    acesso concedido use `token`.
 
     Uso:
         async def test_sem_permissao(client, token_sem_perm):
@@ -272,7 +333,9 @@ async def token_sem_perm(users, make_org_token):
         str: Token JWT com active_org='11gt' e sem permissões na org
     """
     user, _ = users
-    return await make_org_token(user)
+    tok = await make_org_token(user)
+    await vincular_sem_permissao(user, '11gt')
+    return tok
 
 
 @pytest.fixture

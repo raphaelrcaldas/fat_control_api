@@ -19,6 +19,7 @@ from fcontrol_api.models.security.resources import UserRole
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.services.auth import (
     get_user_roles,
+    user_has_org_access,
     validate_user_client_access,
 )
 from fcontrol_api.settings import Settings
@@ -237,19 +238,44 @@ async def get_active_org(request: Request) -> str | None:
 ActiveOrgOptional = Annotated[str | None, Depends(get_active_org)]
 
 
-async def require_active_org(active_org: ActiveOrgOptional) -> str:
-    """Exige uma org ativa no token.
+async def require_active_org(
+    request: Request,
+    session: Session,
+    active_org: ActiveOrgOptional,
+    user: Annotated[User, Depends(get_current_user)],
+) -> str:
+    """Exige uma org ativa no token, e que o usuário ainda tenha acesso a ela.
 
     O data-plane (tripulantes, quadrinhos, escala, indisponibilidades,
     cartões de saúde, ordens de missão) é sempre escopado por unidade.
     Sem org ativa (contexto 'Sistema', sigla NULL) não há lente de unidade,
-    então estas rotas respondem 400.
+    então estas rotas respondem 400 — nunca `ORG_ACCESS_REVOKED`.
+
+    A org do token é revalidada a cada requisição com `user_has_org_access`
+    (vínculo na org; no FatBird, lotação ativa). Sem acesso, 403
+    `ORG_ACCESS_REVOKED`.
     """
     if active_org is None:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Selecione uma organização ativa para acessar estes dados',
         )
+
+    if not await user_has_org_access(
+        user.id, active_org, session, request.state.app_client
+    ):
+        # 'ORG_ACCESS_REVOKED' é um código de contrato com os frontends: o
+        # token ainda aponta para uma org em que o usuário perdeu o vínculo
+        # (ou a lotação, no FatBird). De propósito NÃO é 'SCOPE_FORBIDDEN'
+        # (o client redirecionaria para /403, sem recuperação) nem 401
+        # (derrubaria a sessão): o front se recupera com
+        # `POST /auth/refresh_token`, que reemite o token numa org válida.
+        # As rotas de recuperação (`/auth/refresh_token`, `/auth/switch-org`,
+        # `/users/me`) não usam `ActiveOrg` e por isso ficam fora.
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN, detail='ORG_ACCESS_REVOKED'
+        )
+
     return active_org
 
 
