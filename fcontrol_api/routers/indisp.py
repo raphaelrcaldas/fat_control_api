@@ -16,6 +16,7 @@ from fcontrol_api.enums.notificacao import NotifAudiencia, NotifTipo
 from fcontrol_api.models.aeromedica.cartoes import CartaoSaude
 from fcontrol_api.models.estatistica.esf_aer import EsforcoAereo
 from fcontrol_api.models.estatistica.etapa import Etapa, OIEtapa, TripEtapa
+from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.indisp import Indisp
 from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
@@ -27,6 +28,7 @@ from fcontrol_api.schemas.indisp import (
     IndispSchema,
     IndispTripInfo,
 )
+from fcontrol_api.schemas.logs import UserActionLogOut
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.schemas.users import UserPublic
 from fcontrol_api.security import (
@@ -458,6 +460,50 @@ async def get_indisp(
         )
 
     return success_response(data=indisp)
+
+
+@router.get('/{id}/logs', response_model=ApiResponse[list[UserActionLogOut]])
+async def get_indisp_logs(
+    id: int,
+    session: Session,
+    active_org: ActiveOrg,
+    user: CurrentUser,
+):
+    """Trilha de auditoria de uma indisponibilidade (lista completa)."""
+    # Mesmo escopo do `GET /{id}`: o id é sequencial, então o alvo tem de
+    # ser tripulante da org ativa. `deleted_at` fica fora do filtro de
+    # propósito — o histórico de uma indisponibilidade removida (inclusive
+    # o log de remoção) precisa continuar legível.
+    indisp = await session.scalar(
+        select(Indisp)
+        .join(Tripulante, Tripulante.user_id == Indisp.user_id)
+        .where(Indisp.id == id, Tripulante.uae == active_org)
+    )
+    if not indisp:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Indisponibilidade não encontrada',
+        )
+
+    # Gate MAIS restrito que o do `GET /{id}`, de propósito: aquele é aberto
+    # porque o detalhe já aparece na lista de tripulação e o FatBird consome
+    # com token sem role. O histórico, não — traz quem alterou e o antes/
+    # depois. Só o dono (FatBird, sem role) ou quem tem 'ops.indisp.view' na
+    # org ativa lê; colega de tripulação sem role recebe 403.
+    await ensure_org_permission_or_owner(
+        user, session, active_org, 'ops.indisp', 'view', indisp.user_id
+    )
+
+    logs = await session.scalars(
+        select(UserActionLog)
+        .where(
+            UserActionLog.resource == 'ops.indisp',
+            UserActionLog.resource_id == indisp.id,
+        )
+        .order_by(UserActionLog.timestamp.desc(), UserActionLog.id.desc())
+    )
+
+    return success_response(data=list(logs.all()))
 
 
 @router.delete('/{id}', response_model=ApiResponse[None])

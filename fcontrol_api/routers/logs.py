@@ -12,10 +12,16 @@ from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.logs import UserActionLogOut
 from fcontrol_api.schemas.response import ApiPaginatedResponse, ApiResponse
-from fcontrol_api.security import require_system_admin
+from fcontrol_api.security import (
+    ActiveOrgOptional,
+    get_current_user,
+    is_system_admin,
+    require_system_admin,
+)
 from fcontrol_api.utils.responses import paginated_response, success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
+CurrentUser = Annotated[User, Depends(get_current_user)]
 
 router = APIRouter(prefix='/logs', tags=['Logs'])
 
@@ -26,6 +32,8 @@ router = APIRouter(prefix='/logs', tags=['Logs'])
 )
 async def listar_logs(
     session: Session,
+    active_org: ActiveOrgOptional,
+    current_user: CurrentUser,
     user_id: int | None = None,
     resource: str | None = None,
     resource_id: int | None = None,
@@ -36,6 +44,18 @@ async def listar_logs(
     page: Annotated[int, Query(ge=1)] = 1,
     per_page: Annotated[int, Query(ge=1, le=100)] = 25,
 ):
+    # O log expõe `before`/`after` de cadastro e atores de todas as orgs:
+    # a listagem global é do admin de sistema. A única exceção é o próprio
+    # usuário lendo as próprias ações (home do client: "último acesso").
+    # Histórico por entidade tem endpoint próprio, com o gate dela.
+    if not (
+        user_id == current_user.id
+        or await is_system_admin(current_user.id, session, active_org)
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN, detail='SCOPE_FORBIDDEN'
+        )
+
     query = select(UserActionLog).options(selectinload(UserActionLog.user))
     count_query = select(func.count()).select_from(UserActionLog)
 

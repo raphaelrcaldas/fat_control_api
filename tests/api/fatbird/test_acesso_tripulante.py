@@ -19,13 +19,14 @@ from http import HTTPStatus
 import pytest
 
 from tests.api.fatbird.conftest import auth
+from tests.factories import IndispFactory
 
 pytestmark = pytest.mark.anyio
 
 BLOQUEIO = {HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN}
 
 
-def _rotas(uid: int, trip_id: int, func: str):
+def _rotas(uid: int, trip_id: int, func: str, indisp_id: int = 0):
     """(id, path, params) de cada GET que o FatBird dispara."""
     return [
         # perfil / vínculo
@@ -47,8 +48,8 @@ def _rotas(uid: int, trip_id: int, func: str):
         # indisp.ts
         ('indisp-self', f'indisp/user/{uid}', None),
         ('indisp-lista', 'indisp/', {'funcao': func}),
-        # logs.ts
-        ('logs', 'logs/user-actions', {'user_id': uid}),
+        # histórico da própria indisp (dono, sem role): o gate libera o dono
+        ('indisp-logs', f'indisp/{indisp_id}/logs', None),
         # quads.ts
         ('quads-types', 'ops/quads/types', None),
         ('quads-trip', f'ops/quads/trip/{trip_id}', {'type_id': 1}),
@@ -67,11 +68,19 @@ def _rotas(uid: int, trip_id: int, func: str):
     [r[0] for r in _rotas(0, 0, 'pil')],
 )
 async def test_tripulante_nao_e_bloqueado(
-    client, trip_user, trip_token, rota_id
+    client, session, trip_user, trip_token, rota_id
 ):
     """Nenhum endpoint do FatBird responde 401/403 ao próprio tripulante."""
     user, trip = trip_user
-    rotas = {r[0]: (r[1], r[2]) for r in _rotas(user.id, trip.id, trip.func)}
+    # rotas com id dinâmico: a indisp é do próprio tripulante
+    indisp = IndispFactory(user_id=user.id, created_by=user.id)
+    session.add(indisp)
+    await session.commit()
+    await session.refresh(indisp)
+    rotas = {
+        r[0]: (r[1], r[2])
+        for r in _rotas(user.id, trip.id, trip.func, indisp.id)
+    }
     path, params = rotas[rota_id]
 
     resp = await client.get(

@@ -92,7 +92,8 @@
     "ops.indisp": [
       "create",
       "delete",
-      "update"
+      "update",
+      "view"
     ],
     "ops.operacoes": [
       "create",
@@ -110,7 +111,8 @@
     "ops.ordem_missao": [
       "create",
       "delete",
-      "update"
+      "update",
+      "view"
     ],
     "ops.ordem_missao.status": [
       "update"

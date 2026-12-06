@@ -11,6 +11,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from fcontrol_api.database import get_session
+from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.om import (
     Etiqueta,
     OrdemEtapa,
@@ -19,6 +20,7 @@ from fcontrol_api.models.shared.om import (
 )
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
+from fcontrol_api.schemas.logs import UserActionLogOut
 from fcontrol_api.schemas.ops.om import (
     ICAO_CODE_LENGTH,
     OrdemMissaoCreate,
@@ -60,6 +62,7 @@ STATUS_TRANSITIONS: dict[str, set[str]] = {
 
 # Guardas reutilizáveis. `om_etiquetas.py` repete estes mesmos guardas: as
 # etiquetas herdam a permissão da OM (mesmo recurso `ordem_missao`).
+ViewOM = Depends(permission_checker('ops.ordem_missao', 'view'))
 CreateOM = Depends(permission_checker('ops.ordem_missao', 'create'))
 UpdateOM = Depends(permission_checker('ops.ordem_missao', 'update'))
 DeleteOM = Depends(permission_checker('ops.ordem_missao', 'delete'))
@@ -401,6 +404,43 @@ async def get_ordem(id: int, session: Session, active_org: ActiveOrg):
         )
 
     return success_response(data=ordem)
+
+
+@router.get(
+    '/{id}/logs',
+    status_code=HTTPStatus.OK,
+    response_model=ApiResponse[list[UserActionLogOut]],
+    dependencies=[ViewOM],
+)
+async def get_ordem_logs(id: int, session: Session, active_org: ActiveOrg):
+    """Trilha de auditoria de uma ordem de missão (lista completa).
+
+    O gate autoriza a AÇÃO, não o ALVO: a OM é escopada à org ativa e
+    ignora as removidas, igual ao `get_ordem`.
+    """
+    ordem = await session.scalar(
+        select(OrdemMissao.id).where(
+            OrdemMissao.id == id,
+            OrdemMissao.uae == active_org,
+            OrdemMissao.deleted_at.is_(None),
+        )
+    )
+    if not ordem:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Ordem de missão não encontrada',
+        )
+
+    logs = await session.scalars(
+        select(UserActionLog)
+        .where(
+            UserActionLog.resource == RESOURCE,
+            UserActionLog.resource_id == id,
+        )
+        .order_by(UserActionLog.timestamp.desc(), UserActionLog.id.desc())
+    )
+
+    return success_response(data=list(logs.all()))
 
 
 @router.post(

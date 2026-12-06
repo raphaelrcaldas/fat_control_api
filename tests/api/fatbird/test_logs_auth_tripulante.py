@@ -35,6 +35,60 @@ async def test_le_o_proprio_historico(client, session, trip_user, trip_token):
     assert log.id in ids
 
 
+async def test_nao_le_a_listagem_global(
+    client, session, trip_user, trip_token
+):
+    """Sem `user_id`, o tripulante (sem role) não lê a listagem global."""
+    user, _ = trip_user
+    session.add(UserActionLogFactory(user_id=user.id, action='update'))
+    await session.commit()
+
+    resp = await client.get('/logs/user-actions', headers=auth(trip_token))
+
+    assert resp.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_nao_le_o_historico_de_outro_militar(
+    client, session, trip_token, outro_trip
+):
+    """`user_id` de outro militar da mesma org é negado."""
+    outro, _ = outro_trip
+    session.add(UserActionLogFactory(user_id=outro.id, action='update'))
+    await session.commit()
+
+    resp = await client.get(
+        '/logs/user-actions',
+        params={'user_id': outro.id},
+        headers=auth(trip_token),
+    )
+
+    assert resp.status_code == HTTPStatus.FORBIDDEN
+
+
+async def test_nao_le_o_historico_de_outra_entidade(
+    client, session, trip_user, trip_token
+):
+    """`resource`/`resource_id` sem `user_id` próprio não abrem a trilha."""
+    user, trip = trip_user
+    session.add(
+        UserActionLogFactory(
+            user_id=user.id,
+            action='update',
+            resource='ops.tripulantes',
+            resource_id=trip.id,
+        )
+    )
+    await session.commit()
+
+    resp = await client.get(
+        '/logs/user-actions',
+        params={'resource': 'ops.tripulantes', 'resource_id': trip.id},
+        headers=auth(trip_token),
+    )
+
+    assert resp.status_code == HTTPStatus.FORBIDDEN
+
+
 # ── Auth (ciclo do token) ──────────────────────────────────────────
 
 

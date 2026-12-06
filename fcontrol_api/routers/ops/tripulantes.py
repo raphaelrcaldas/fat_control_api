@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from fcontrol_api.database import get_session
+from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.aeronaves import ProjetoAnv, TenantProjeto
 from fcontrol_api.models.shared.funcoes import FuncaoUae
 from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
+from fcontrol_api.schemas.logs import UserActionLogOut
 from fcontrol_api.schemas.ops.tripulantes import (
     BaseTrip,
     TripCreate,
@@ -225,6 +227,47 @@ async def get_trip(
         )
 
     return success_response(data=TripWithFunc.model_validate(trip))
+
+
+@router.get(
+    '/{id}/logs',
+    status_code=HTTPStatus.OK,
+    response_model=ApiResponse[list[UserActionLogOut]],
+    dependencies=[ViewTrip],
+)
+async def get_trip_logs(
+    id: int,
+    session: Session,
+    active_org: ActiveOrg,
+):
+    """Trilha de auditoria de um tripulante (aba histórico do detalhe).
+
+    Endpoint do domínio, e não o genérico `/logs/user-actions`: o genérico
+    é restrito a admin de sistema. Mesmo gate do detalhe
+    ('ops.tripulantes.view') e mesmo escopo: o tripulante é da org ativa.
+    """
+    trip = await session.scalar(
+        select(Tripulante.id).where(
+            Tripulante.id == id, Tripulante.uae == active_org
+        )
+    )
+
+    if not trip:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Tripulante não encontrado',
+        )
+
+    logs = await session.scalars(
+        select(UserActionLog)
+        .where(
+            UserActionLog.resource == 'ops.tripulantes',
+            UserActionLog.resource_id == id,
+        )
+        .order_by(UserActionLog.timestamp.desc(), UserActionLog.id.desc())
+    )
+
+    return success_response(data=list(logs.all()))
 
 
 @router.get(

@@ -11,9 +11,11 @@ from sqlalchemy.future import select
 from fcontrol_api.database import get_session
 from fcontrol_api.enums.especialidade import EspecialidadeEnum
 from fcontrol_api.enums.quadro import QuadroEnum
+from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User, UserPromo
+from fcontrol_api.schemas.logs import UserActionLogOut
 from fcontrol_api.schemas.response import ApiPaginatedResponse, ApiResponse
 from fcontrol_api.schemas.users import (
     PwdSchema,
@@ -545,6 +547,49 @@ async def delete_user(
         )
 
     return success_response(message='Usuário deletado com sucesso')
+
+
+@router.get(
+    '/{user_id}/logs',
+    response_model=ApiResponse[list[UserActionLogOut]],
+    dependencies=[Depends(permission_checker('users', 'view'))],
+)
+async def get_user_logs(
+    user_id: int,
+    session: Session,
+    active_org: ActiveOrgOptional,
+):
+    """Trilha de auditoria de um usuário (aba histórico do cadastro).
+
+    Endpoint do domínio, e não o genérico `/logs/user-actions`: `before` e
+    `after` carregam dado pessoal de cadastro, então a leitura passa pelo
+    gate 'users.view' — sem a exceção de dono do `GET /{user_id}`. Ver o
+    próprio histórico também exige a permissão: sem `users.view`, o dono não
+    tem acesso à trilha do próprio cadastro, por decisão (o `user_id` do
+    genérico filtra o AUTOR da ação, não o que outros fizeram no cadastro).
+
+    O gate autoriza a AÇÃO, não o ALVO: fora do contexto Sistema
+    (`active_org` NULL), o usuário é escopado à unidade ativa.
+    """
+    query = select(User.id).where(User.id == user_id)
+    if active_org is not None:
+        query = query.where(User.unidade == active_org)
+
+    if not await session.scalar(query):
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND, detail='Usuário não encontrado'
+        )
+
+    logs = await session.scalars(
+        select(UserActionLog)
+        .where(
+            UserActionLog.resource == 'users',
+            UserActionLog.resource_id == user_id,
+        )
+        .order_by(UserActionLog.timestamp.desc(), UserActionLog.id.desc())
+    )
+
+    return success_response(data=list(logs.all()))
 
 
 @router.get(
