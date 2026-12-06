@@ -476,7 +476,7 @@ class TestActiveOrgDeps:
 
 
 # --------------------------------------------------------------------------- #
-# has_permission (checagem sistema/fallback, sem org ativa)
+# has_permission (só o vínculo de sistema, sem org ativa)
 # --------------------------------------------------------------------------- #
 class TestHasPermission:
     async def test_true_with_grant(self, session):
@@ -491,6 +491,12 @@ class TestHasPermission:
 
     async def test_false_when_no_role(self, session):
         user = await make_user(session)
+        assert await has_permission(user, session, 'docs', 'edit') is False
+
+    async def test_false_with_grant_only_in_unit(self, session):
+        """Grant só de unidade não vale: só o vínculo de sistema é lido."""
+        user = await make_user(session)
+        await grant(session, 'editor', 'docs', 'edit', org='11gt', user=user)
         assert await has_permission(user, session, 'docs', 'edit') is False
 
     async def test_false_when_roles_falsy(self, session, monkeypatch):

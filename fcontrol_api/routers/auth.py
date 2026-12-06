@@ -253,9 +253,23 @@ async def exchange_code_for_token(
 @router.post('/refresh_token', response_model=ApiResponse[Token])
 async def refresh_access_token(
     request: Request,
+    session: Session,
     user: User = Depends(get_current_user),
 ):
-    data = token_data(user, request.state.app_client, request.state.active_org)
+    """Reemite o token revalidando a org ativa.
+
+    Se o vínculo da org do token deixou de existir, reemite na org que
+    resta ao usuário (a mesma regra do login) em vez de perpetuá-la.
+    """
+    active_org = request.state.active_org
+    if not await user_has_org_access(
+        user.id, active_org, session, request.state.app_client
+    ):
+        active_org = await resolve_default_org(
+            user.id, session, request.state.app_client
+        )
+
+    data = token_data(user, request.state.app_client, active_org)
     new_access_token = create_access_token(data=data)
     return success_response(
         data=Token(

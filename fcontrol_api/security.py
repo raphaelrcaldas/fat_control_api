@@ -262,7 +262,12 @@ async def has_permission(
     resource: str,
     action: str,
 ) -> bool:
-    """Retorna True se o usuário possuir a permissão (resource.action)."""
+    """Retorna True se o vínculo de SISTEMA do usuário tem a permissão.
+
+    Resolve sem org ativa, isto é, só o vínculo com `organizacao_id` NULL;
+    vínculo de unidade não conta. Para checar numa org, use
+    `has_org_permission`.
+    """
     user_data = await get_user_roles(user.id, session)
     if not user_data:
         return False
@@ -282,8 +287,8 @@ async def has_org_permission(
     """Checa a permissão (resource.action) no vínculo da org ativa.
 
     Mesma resolução do `permission_checker`: admin da org tem bypass;
-    senão, valida o grant no vínculo resolvido por `active_org` (não cai
-    no fallback sem org, que emprestaria permissões de outra unidade).
+    senão, valida o grant no vínculo resolvido por `active_org`. Sem vínculo
+    nessa org, a role é nula e a permissão é negada.
     Use dentro do handler quando o gate depende do payload — ex.: exigir
     `ordem_missao.status.update` apenas quando há troca de status.
     """
@@ -313,9 +318,8 @@ def permission_checker(resource: str, action: str):
             return user
 
         # Checa a permissão no MESMO vínculo resolvido pela org ativa.
-        # `has_permission` re-consultaria sem org e o fallback de
-        # `get_user_roles` aceitaria vínculo de outra organização —
-        # permissão da org A autorizaria escrita na org B.
+        # `has_permission` re-consultaria sem org (só o vínculo de
+        # sistema) e não enxergaria o grant da org ativa.
         allowed = any(
             perm['resource'] == resource and perm['name'] == action
             for perm in roles.get('perms', [])
@@ -347,7 +351,9 @@ async def ensure_permission_or_owner(
     action: str,
     owner_id: int,
 ) -> None:
-    """Permite a ação se o usuário é o dono OU tem a permissão de role.
+    """Permite a ação se o usuário é o dono OU tem a permissão no sistema.
+
+    A permissão é a do vínculo de SISTEMA (ver `has_permission`).
 
     Use em endpoints self-service onde a propriedade do recurso só é
     conhecida após carregar o registro ou ler o body. Para rotas

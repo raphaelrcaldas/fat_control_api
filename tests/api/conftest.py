@@ -391,6 +391,10 @@ def make_token(session):
     Factory fixture para criar tokens JWT customizados.
     Garante que o usuário tenha uma role quando necessário (Zero Trust).
 
+    O token sai sem `active_org` (contexto Sistema): só o vínculo de Sistema
+    (`organizacao_id` NULL) conta. Para permissão concedida numa unidade,
+    use `make_org_token`.
+
     Uso:
         async def test_with_custom_token(client, users, make_token):
             user, _ = users

@@ -84,7 +84,7 @@ async def test_get_user_not_found(client, token):
 
 
 async def test_get_user_with_different_users(
-    client, users, user_with_view_permission, make_token
+    client, users, user_with_view_permission, make_org_token
 ):
     """
     Testa que cada ID retorna o usuário correto.
@@ -94,7 +94,7 @@ async def test_get_user_with_different_users(
     a fixture user_with_view_permission.
     """
     user1, user2 = users
-    token = await make_token(user_with_view_permission)
+    token = await make_org_token(user_with_view_permission)
 
     response1 = await client.get(
         f'/users/{user1.id}',

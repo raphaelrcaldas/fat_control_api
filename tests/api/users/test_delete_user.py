@@ -16,10 +16,10 @@ pytestmark = pytest.mark.anyio
 
 
 async def test_delete_user_success(
-    client, session, users, user_with_delete_permission, make_token
+    client, session, users, user_with_delete_permission, make_org_token
 ):
     """Testa que um usuário com permissão pode deletar outro usuário."""
-    token = await make_token(user_with_delete_permission)
+    token = await make_org_token(user_with_delete_permission)
     _, other_user = users
     other_user_id = other_user.id
 
@@ -55,10 +55,10 @@ async def test_delete_user_without_permission_fails(client, users, make_token):
 
 
 async def test_delete_user_self_deletion_fails(
-    client, users, user_with_delete_permission, make_token
+    client, users, user_with_delete_permission, make_org_token
 ):
     """Testa que o usuário não pode deletar a si mesmo."""
-    token = await make_token(user_with_delete_permission)
+    token = await make_org_token(user_with_delete_permission)
 
     response = await client.delete(
         f'/users/{user_with_delete_permission.id}',
@@ -72,10 +72,10 @@ async def test_delete_user_self_deletion_fails(
 
 
 async def test_delete_user_not_found(
-    client, user_with_delete_permission, make_token
+    client, user_with_delete_permission, make_org_token
 ):
     """Testa que deletar usuário inexistente retorna 404."""
-    token = await make_token(user_with_delete_permission)
+    token = await make_org_token(user_with_delete_permission)
 
     response = await client.delete(
         '/users/99999',

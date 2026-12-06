@@ -1,10 +1,11 @@
 """Fixtures do POV do FatBird (portal do tripulante).
 
 O ponto central: um tripulante do FatBird **não tem `user_roles`**. O
-`get_user_roles` devolve `role=None`/`perms=[]` — não há fallback por
-`app_client`. Logo, qualquer `permission_checker` num GET compartilhado
-que o portal consome devolve 403 e, como os fetchers do FatBird engolem
-erro como "sem dado", vira regressão **silenciosa**.
+`get_user_roles` devolve `role=None`/`perms=[]` — sem vínculo na org
+ativa a role é nula, em qualquer `app_client`. Logo, qualquer
+`permission_checker` num GET compartilhado que o portal consome devolve 403
+e, como os fetchers do FatBird engolem erro como "sem dado", vira regressão
+**silenciosa**.
 
 Por isso estas fixtures NÃO podem usar `make_org_token`/`token_sem_perm` do
 conftest de cima: eles **injetam uma role admin** quando o usuário não

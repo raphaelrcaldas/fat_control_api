@@ -78,9 +78,7 @@ async def read_users_me(
 ):
     active_org = getattr(request.state, 'active_org', None)
     app_client = getattr(request.state, 'app_client', None)
-    permissions = await get_user_roles(
-        current_user.id, session, active_org, app_client
-    )
+    permissions = await get_user_roles(current_user.id, session, active_org)
 
     # Escopos de org disponíveis: vínculos (fatcontrol) ou lotações de
     # tripulante (fatbird). A fonte depende do cliente OAuth do token.

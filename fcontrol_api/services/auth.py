@@ -160,8 +160,13 @@ async def get_user_roles(
     user_id: int,
     session: Session,
     active_org: str | None = None,
-    app_client: str | None = None,
 ):
+    """Role e permissões do vínculo do usuário na org ativa.
+
+    `active_org=None` é o contexto Sistema e só casa com o vínculo de
+    sistema (`organizacao_id` NULL). Sem vínculo na org ativa, devolve
+    `role=None` e `perms=[]`: nunca resolve o vínculo de outra org.
+    """
     role_data = {'role': None, 'perms': []}
 
     perms_load = (
@@ -181,22 +186,6 @@ async def get_user_roles(
     )
 
     result = await session.scalar(query)
-
-    # Fallback: token sem claim (antigo) -> primeiro vínculo do usuário,
-    # evitando travar a autenticação na transição.
-    # NÃO aplica quando o token traz org explícita: sem vínculo nela
-    # (ex.: revogado após a emissão), resolver outro vínculo emprestaria
-    # role/permissões de OUTRA organização ao contexto ativo.
-    # Tampouco ao FATBIRD: a org do crew vem da lotação (tripulantes),
-    # que não corresponde a `user_roles`; cair no fallback resolveria um
-    # vínculo não relacionado (ex.: admin de sistema) para o tripulante.
-    if not result and active_org is None and app_client != FATBIRD_CLIENT:
-        result = await session.scalar(
-            select(UserRole)
-            .where(UserRole.user_id == user_id)
-            .order_by(UserRole.organizacao_id.asc().nulls_first(), UserRole.id)
-            .options(perms_load)
-        )
 
     if not result:
         return role_data

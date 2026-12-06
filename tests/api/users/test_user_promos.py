@@ -78,12 +78,12 @@ async def test_list_promos_ordered_desc(client, session, users, token):
 
 
 async def test_list_promos_with_view_permission(
-    client, session, users, user_with_view_permission, make_token
+    client, session, users, user_with_view_permission, make_org_token
 ):
     """Quem tem user:view enxerga o histórico de outro usuário."""
     _, other_user = users
     await _add_promo(session, other_user.id, '2s', date(2020, 1, 1))
-    token = await make_token(user_with_view_permission)
+    token = await make_org_token(user_with_view_permission)
 
     response = await client.get(
         f'/users/{other_user.id}/promocoes',
@@ -133,11 +133,11 @@ async def test_list_promos_without_token(client, users):
 
 
 async def test_create_promo_success(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """Com user:update, cria promoção em histórico vazio."""
     _, other_user = users
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.post(
         f'/users/{other_user.id}/promocoes',
@@ -162,11 +162,11 @@ async def test_create_promo_success(
 
 
 async def test_create_promo_valid_chain(
-    client, users, user_with_update_permission, make_token
+    client, users, user_with_update_permission, make_org_token
 ):
     """Sequência de graduações ascendentes ao longo do tempo é aceita."""
     _, other_user = users
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
     base = f'/users/{other_user.id}/promocoes'
     headers = {'Authorization': f'Bearer {token}'}
 
@@ -182,10 +182,10 @@ async def test_create_promo_valid_chain(
 
 
 async def test_create_promo_user_not_found(
-    client, user_with_update_permission, make_token
+    client, user_with_update_permission, make_org_token
 ):
     """Criar promoção para usuário inexistente retorna 404."""
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.post(
         '/users/99999999/promocoes',
@@ -222,12 +222,12 @@ async def test_create_promo_without_token(client, users):
 
 
 async def test_create_promo_duplicate_grade_fails(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """Graduação já presente no histórico é rejeitada."""
     _, other_user = users
     await _add_promo(session, other_user.id, '2s', date(2020, 1, 1))
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.post(
         f'/users/{other_user.id}/promocoes',
@@ -240,12 +240,12 @@ async def test_create_promo_duplicate_grade_fails(
 
 
 async def test_create_promo_duplicate_date_fails(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """Data já utilizada por outra promoção é rejeitada."""
     _, other_user = users
     await _add_promo(session, other_user.id, '3s', date(2020, 1, 1))
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.post(
         f'/users/{other_user.id}/promocoes',
@@ -258,13 +258,13 @@ async def test_create_promo_duplicate_date_fails(
 
 
 async def test_create_promo_violates_previous_fails(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """Graduação inferior à promoção anterior na linha do tempo é rejeitada."""
     _, other_user = users
     # Anterior: 2s (ant 13) em 2020. Nova: 3s (ant 14) em 2022 -> rebaixa.
     await _add_promo(session, other_user.id, '2s', date(2020, 1, 1))
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.post(
         f'/users/{other_user.id}/promocoes',
@@ -277,13 +277,13 @@ async def test_create_promo_violates_previous_fails(
 
 
 async def test_create_promo_violates_next_fails(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """Graduação superior à promoção posterior na linha do tempo é vetada."""
     _, other_user = users
     # Posterior: 3s (ant 14) em 2024. Nova: 2s (ant 13) em 2022 -> supera.
     await _add_promo(session, other_user.id, '3s', date(2024, 1, 1))
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.post(
         f'/users/{other_user.id}/promocoes',
@@ -301,12 +301,12 @@ async def test_create_promo_violates_next_fails(
 
 
 async def test_delete_promo_success(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """Com user:update, remove a promoção e ela some do banco."""
     _, other_user = users
     promo = await _add_promo(session, other_user.id, '2s', date(2020, 1, 1))
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.delete(
         f'/users/{other_user.id}/promocoes/{promo.id}',
@@ -323,11 +323,11 @@ async def test_delete_promo_success(
 
 
 async def test_delete_promo_not_found(
-    client, users, user_with_update_permission, make_token
+    client, users, user_with_update_permission, make_org_token
 ):
     """Remover promoção inexistente retorna 404."""
     _, other_user = users
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.delete(
         f'/users/{other_user.id}/promocoes/99999999',
@@ -338,12 +338,12 @@ async def test_delete_promo_not_found(
 
 
 async def test_delete_promo_wrong_user_returns_not_found(
-    client, session, users, user_with_update_permission, make_token
+    client, session, users, user_with_update_permission, make_org_token
 ):
     """promo_id existe mas pertence a outro usuário -> 404 (filtro user+id)."""
     user, other_user = users
     promo = await _add_promo(session, other_user.id, '2s', date(2020, 1, 1))
-    token = await make_token(user_with_update_permission)
+    token = await make_org_token(user_with_update_permission)
 
     response = await client.delete(
         f'/users/{user.id}/promocoes/{promo.id}',
