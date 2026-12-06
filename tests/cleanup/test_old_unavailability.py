@@ -78,7 +78,7 @@ async def test_cleanup_removes_related_logs(session, users):
     log = UserActionLogFactory(
         user_id=user.id,
         action='create',
-        resource='indisp',
+        resource='ops.indisp',
         resource_id=old_indisp.id,
     )
     session.add(log)
@@ -93,7 +93,7 @@ async def test_cleanup_removes_related_logs(session, users):
         (
             await session.execute(
                 select(UserActionLog).where(
-                    UserActionLog.resource == 'indisp',
+                    UserActionLog.resource == 'ops.indisp',
                     UserActionLog.resource_id == old_indisp.id,
                 )
             )

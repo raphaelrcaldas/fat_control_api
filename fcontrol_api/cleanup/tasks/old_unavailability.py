@@ -45,7 +45,7 @@ async def run(
 
         logs_result = await session.execute(
             delete(UserActionLog).where(
-                UserActionLog.resource == 'indisp',
+                UserActionLog.resource == 'ops.indisp',
                 UserActionLog.resource_id.in_(ids_to_delete),
             )
         )
