@@ -115,11 +115,11 @@ def _data_saida_de(etapas) -> date | None:
     '/',
     status_code=HTTPStatus.OK,
     response_model=ApiPaginatedResponse[OrdemMissaoList],
-    dependencies=[ViewOM],
 )
 async def list_ordens(
     session: Session,
     active_org: ActiveOrg,
+    current_user: CurrentUser,
     page: Annotated[int, Query(ge=1)] = 1,
     per_page: Annotated[int, Query(ge=1, le=MAX_PER_PAGE)] = 20,
     status: Annotated[list[str] | None, Query()] = None,
@@ -142,6 +142,22 @@ async def list_ordens(
     - **ordem**: `recente` (cadastro, padrão), `cronologica` (decolagem) ou
       `numerica` (ano da OM e numeração, decrescente)
     """
+    # O Quadro Operacional não tem endpoint próprio e lê esta listagem:
+    # `ops.quadro.view` basta para listar. O detalhe da OM exige
+    # `ops.ordem_missao.view`.
+    if not (
+        await has_org_permission(
+            current_user, session, active_org, 'ops.ordem_missao', 'view'
+        )
+        or await has_org_permission(
+            current_user, session, active_org, 'ops.quadro', 'view'
+        )
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail='Permissão negada: ops.ordem_missao.view',
+        )
+
     # Query base: ordens da org ativa, não deletadas
     query = select(OrdemMissao).where(
         OrdemMissao.uae == active_org,

@@ -47,10 +47,6 @@ SEM_GATE_BACKEND = {
         '/cegep/missoes/simular é calculadora pura sobre tabelas de '
         'referência (não lê dado de org) e também roda no FatBird.'
     ),
-    'ops.quadro': (
-        'Tela de leitura composta, sem endpoint próprio: os dados vêm de '
-        '/ops/om, já gateado por ops.ordem_missao.'
-    ),
 }
 
 

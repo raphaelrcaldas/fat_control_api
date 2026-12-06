@@ -1,7 +1,8 @@
-"""GET /ops/om e GET /ops/om/{id} exigem 'ops.ordem_missao.view'.
+"""Gate de leitura de OM.
 
-O Quadro Operacional lê a mesma listagem: sem a permissão de leitura de OM
-ele também não carrega.
+Listagem (GET /ops/om): 'ops.ordem_missao.view' ou 'ops.quadro.view', porque o
+Quadro Operacional lê a mesma listagem. Detalhe (GET /ops/om/{id}): só
+'ops.ordem_missao.view'.
 """
 
 from http import HTTPStatus
@@ -45,16 +46,21 @@ async def test_detalhe_sem_permissao_retorna_403(client, om, token_sem_perm):
     assert response.json()['message'] == NEGADO
 
 
-async def test_view_do_quadro_nao_libera_a_leitura_de_om(
+async def test_view_do_quadro_lista_mas_nao_abre_o_detalhe(
     client, users, om, conceder, make_org_token
 ):
+    """O Quadro lê a listagem; abrir a OM exige a leitura de OM."""
     user, _ = users
     await conceder(user, 'ops.quadro', 'view')
     token = await make_org_token(user)
 
-    response = await client.get('/ops/om/', headers=_auth(token))
+    lista = await client.get('/ops/om/', headers=_auth(token))
+    detalhe = await client.get(f'/ops/om/{om.id}', headers=_auth(token))
 
-    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert lista.status_code == HTTPStatus.OK
+    assert [o['id'] for o in lista.json()['data']] == [om.id]
+    assert detalhe.status_code == HTTPStatus.FORBIDDEN
+    assert detalhe.json()['message'] == NEGADO
 
 
 async def test_view_libera_listagem_e_detalhe(

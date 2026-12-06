@@ -122,6 +122,9 @@
       "delete",
       "update"
     ],
+    "ops.quadro": [
+      "view"
+    ],
     "ops.tripulantes": [
       "create",
       "update",
@@ -141,7 +144,6 @@
   },
   "sem_gate_backend": {
     "estatistica.sebo": "O FatBird consome /estatistica/sebo com token de tripulante, que não tem role — gatear tranca o portal. Escopo por ActiveOrg.",
-    "instrucao.simulador": "/cegep/missoes/simular é calculadora pura sobre tabelas de referência (não lê dado de org) e também roda no FatBird.",
-    "ops.quadro": "Tela de leitura composta, sem endpoint próprio: os dados vêm de /ops/om, já gateado por ops.ordem_missao."
+    "instrucao.simulador": "/cegep/missoes/simular é calculadora pura sobre tabelas de referência (não lê dado de org) e também roda no FatBird."
   }
 }
