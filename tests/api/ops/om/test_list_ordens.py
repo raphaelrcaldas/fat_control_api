@@ -331,27 +331,6 @@ async def test_list_ordens_filter_etiquetas(client, session, users, token):
     assert resp['data'][0]['id'] == ordem_com.id
 
 
-async def test_list_ordens_read_without_write_permission(
-    client, session, users, token_sem_perm
-):
-    """Leitura exige apenas org ativa, nao permissao de escrita.
-
-    `token_sem_perm` nao tem grant ordem_missao na org ativa, mas a listagem
-    e uma rota de leitura (so ActiveOrg) e deve responder 200.
-    """
-    user, _ = users
-    session.add(OrdemMissaoFactory(created_by=user.id))
-    await session.commit()
-
-    response = await client.get(
-        BASE_URL,
-        headers={'Authorization': f'Bearer {token_sem_perm}'},
-    )
-
-    assert response.status_code == HTTPStatus.OK
-    assert response.json()['total'] == 1
-
-
 async def test_list_ordens_missing_active_org_fails(client, token_sistema):
     """Sem org ativa no token_sistema, listar ordens responde 400."""
     response = await client.get(

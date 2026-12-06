@@ -115,6 +115,7 @@ def _data_saida_de(etapas) -> date | None:
     '/',
     status_code=HTTPStatus.OK,
     response_model=ApiPaginatedResponse[OrdemMissaoList],
+    dependencies=[ViewOM],
 )
 async def list_ordens(
     session: Session,
@@ -380,6 +381,7 @@ async def get_route_suggestion(
     '/{id}',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[OrdemMissaoOut],
+    dependencies=[ViewOM],
 )
 async def get_ordem(id: int, session: Session, active_org: ActiveOrg):
     """Busca uma ordem de missão por ID"""
