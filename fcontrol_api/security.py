@@ -135,9 +135,10 @@ async def ensure_org_not_revoked(
     """Levanta 403 `ORG_ACCESS_REVOKED` se o usuário perdeu a org do token.
 
     Ponto único da regra: `require_active_org` chama sempre; os gates
-    (`permission_checker`, `require_admin`, `ensure_org_permission_or_owner`,
-    resolução de tarefa em `/notificacoes`) chamam **ao negar**, antes da
-    negação própria — assim o caminho autorizado não paga a consulta.
+    (`permission_checker`, `require_admin`, `require_system_admin`,
+    `ensure_org_permission_or_owner`, resolução de tarefa em
+    `/notificacoes`) chamam **ao negar**, antes da negação própria — assim
+    o caminho autorizado não paga a consulta.
     Org nula (contexto Sistema) nunca gera o código.
 
     'ORG_ACCESS_REVOKED' é um código de contrato com os frontends: o token
@@ -234,11 +235,19 @@ async def require_system_admin(
     """Valida admin com escopo de SISTEMA na org ativa (ver is_system_admin).
 
     Levanta 403 SCOPE_FORBIDDEN fora do contexto Sistema ou sem vínculo
-    admin de sistema.
+    admin de sistema — ou `ORG_ACCESS_REVOKED` quando o usuário nem tem
+    mais acesso à org do token.
     """
     active_org = getattr(request.state, 'active_org', None)
 
     if not await is_system_admin(user.id, session, active_org):
+        await ensure_org_not_revoked(
+            user.id,
+            active_org,
+            session,
+            getattr(request.state, 'app_client', None),
+        )
+
         raise HTTPException(
             status_code=HTTPStatus.FORBIDDEN, detail='SCOPE_FORBIDDEN'
         )

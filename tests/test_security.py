@@ -9,10 +9,12 @@ para exercitar de fato a resolução de vínculo por org e provar que
 permissão/admin de uma unidade NÃO vaza para outra.
 """
 
+import ast
 import base64
 import hashlib
 from datetime import datetime, timedelta
 from http import HTTPStatus
+from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,7 @@ from fastapi import HTTPException
 from jwt import decode
 from sqlalchemy import select
 
+from fcontrol_api import security as security_module
 from fcontrol_api.models.security.resources import (
     Permissions,
     Resources,
@@ -404,11 +407,23 @@ class TestRequireSystemAdmin:
         """Mesmo admin de sistema perde poder ao entrar numa unidade."""
         user = await make_user(session)
         await bind_role(session, user, 'admin', org=None)
+        await bind_role(session, user, 'admin', org='11gt')
         req = make_request(active_org='11gt')
 
         with pytest.raises(HTTPException) as exc:
             await require_system_admin(req, session, user)
         assert exc.value.detail == 'SCOPE_FORBIDDEN'
+
+    async def test_sem_vinculo_na_org_ativa(self, session):
+        """Token de uma unidade sem vínculo nela → org revogada."""
+        user = await make_user(session)
+        await bind_role(session, user, 'admin', org=None)
+        req = make_request(active_org='11gt')
+
+        with pytest.raises(HTTPException) as exc:
+            await require_system_admin(req, session, user)
+        assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
 
     async def test_org_scoped_admin_forbidden(self, session):
         """Admin de unidade não é admin de sistema (vínculo não é NULL)."""
@@ -667,3 +682,51 @@ class TestPermissionChecker:
             await checker(REQ, session, '11gt', user)
         assert exc.value.status_code == HTTPStatus.FORBIDDEN
         assert exc.value.detail == 'ORG_ACCESS_REVOKED'
+
+
+# --------------------------------------------------------------------------- #
+# Estático: handler `ActiveOrgOptional` passa `request=` ao negar
+# --------------------------------------------------------------------------- #
+def test_ensure_org_permission_or_owner_recebe_request_sem_active_org():
+    """Handler com `ActiveOrgOptional` não passa pelo `require_active_org`:
+    sem `request=`, `ensure_org_permission_or_owner` nega com "Permissão
+    negada" e o front de quem perdeu a org do token não se recupera."""
+    routers = Path(security_module.__file__).parent / 'routers'
+    faltando = []
+    for arquivo in sorted(routers.rglob('*.py')):
+        arvore = ast.parse(arquivo.read_text(encoding='utf-8'))
+        for func in ast.walk(arvore):
+            if not isinstance(func, ast.AsyncFunctionDef):
+                continue
+            args = func.args
+            anotacoes = [
+                a.annotation
+                for a in args.posonlyargs + args.args + args.kwonlyargs
+            ]
+            if not any(
+                isinstance(a, ast.Name) and a.id == 'ActiveOrgOptional'
+                for a in anotacoes
+            ):
+                continue
+            for chamada in ast.walk(func):
+                if not isinstance(chamada, ast.Call):
+                    continue
+                alvo = chamada.func
+                nome = getattr(alvo, 'id', None) or getattr(alvo, 'attr', None)
+                if nome != 'ensure_org_permission_or_owner':
+                    continue
+                # `request=None` explícito vale como ausente.
+                if not any(
+                    k.arg == 'request'
+                    and not (
+                        isinstance(k.value, ast.Constant)
+                        and k.value.value is None
+                    )
+                    for k in chamada.keywords
+                ):
+                    faltando.append(
+                        f'{arquivo.relative_to(routers)}:{chamada.lineno} '
+                        f'({func.name})'
+                    )
+
+    assert not faltando, f'Passe `request=request` em: {faltando}'

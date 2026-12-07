@@ -2,7 +2,7 @@ from datetime import datetime, time
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -14,6 +14,7 @@ from fcontrol_api.schemas.logs import UserActionLogOut
 from fcontrol_api.schemas.response import ApiPaginatedResponse, ApiResponse
 from fcontrol_api.security import (
     ActiveOrgOptional,
+    ensure_org_not_revoked,
     get_current_user,
     is_system_admin,
     require_system_admin,
@@ -31,6 +32,7 @@ router = APIRouter(prefix='/logs', tags=['Logs'])
     response_model=ApiPaginatedResponse[UserActionLogOut],
 )
 async def listar_logs(
+    request: Request,
     session: Session,
     active_org: ActiveOrgOptional,
     current_user: CurrentUser,
@@ -52,6 +54,14 @@ async def listar_logs(
         user_id == current_user.id
         or await is_system_admin(current_user.id, session, active_org)
     ):
+        # Mesma negação do `require_system_admin`: org revogada primeiro.
+        await ensure_org_not_revoked(
+            current_user.id,
+            active_org,
+            session,
+            getattr(request.state, 'app_client', None),
+        )
+
         raise HTTPException(
             status_code=HTTPStatus.FORBIDDEN, detail='SCOPE_FORBIDDEN'
         )

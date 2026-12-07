@@ -32,6 +32,7 @@ pytestmark = pytest.mark.anyio
 REVOGADO = 'ORG_ACCESS_REVOKED'
 NEGADO_OM = 'Permissão negada: ops.ordem_missao.view'
 URL_OM_LOGS = '/ops/om/1/logs'
+URL_SISTEMA = '/admin/cleanup/preview'
 
 
 def _auth(token: str) -> dict:
@@ -308,6 +309,48 @@ async def test_gate_de_admin_fatbird_sinaliza_lotacao_desativada(
     await session.commit()
 
     await _revogado(client, token, '/security/roles/')
+
+
+async def test_update_e_promocoes_de_usuario_sinalizam_org_revogada(
+    client, users, session, make_org_token
+):
+    """`PUT /users/{id}` e `GET /users/{id}/promocoes` (`ActiveOrgOptional`)
+    negam por `ensure_org_permission_or_owner`, com `request=`."""
+    me, other = users
+    await _vinculos(session, me, '11gt')
+    token = await make_org_token(me, ensure_role=False)
+    url_alvo = f'/users/{other.id}'
+
+    response = await client.put(url_alvo, headers=_auth(token), json={})
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == 'Permissão negada: users.update'
+    await _negado(
+        client, token, f'{url_alvo}/promocoes', 'Permissão negada: users.view'
+    )
+
+    await _remover_vinculo(session, me)
+
+    response = await client.put(url_alvo, headers=_auth(token), json={})
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == REVOGADO
+    await _revogado(client, token, f'{url_alvo}/promocoes')
+
+
+async def test_gate_de_admin_de_sistema_sinaliza_org_revogada(
+    client, users, session, make_org_token
+):
+    """`require_system_admin`: com vínculo na org é escopo; sem, org."""
+    _, other = users
+    await _vinculos(session, other, '11gt')
+    token = await make_org_token(other, ensure_role=False)
+    await _negado(client, token, URL_SISTEMA, 'SCOPE_FORBIDDEN')
+    # Listagem global de logs: mesma negação, inline no handler.
+    await _negado(client, token, '/logs/user-actions', 'SCOPE_FORBIDDEN')
+
+    await _remover_vinculo(session, other)
+
+    await _revogado(client, token, URL_SISTEMA)
+    await _revogado(client, token, '/logs/user-actions')
 
 
 async def test_contexto_sistema_sem_vinculo_segue_negado(
