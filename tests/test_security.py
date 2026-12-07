@@ -557,13 +557,17 @@ class TestHasOrgPermission:
 # --------------------------------------------------------------------------- #
 # permission_checker (dependency factory; admin bypass + grant por org)
 # --------------------------------------------------------------------------- #
+REQ = make_request(app_client=None)
+
+
 class TestPermissionChecker:
+    # Sem `app_client` no state (cliente padrão: vínculo `UserRole`).
     async def test_admin_bypass_returns_user(self, session):
         user = await make_user(session)
         await bind_role(session, user, 'admin', org='11gt')
         checker = permission_checker('om', 'delete')
 
-        result = await checker(session, '11gt', user)
+        result = await checker(REQ, session, '11gt', user)
 
         assert result is user
 
@@ -573,7 +577,7 @@ class TestPermissionChecker:
         await bind_role(session, user, 'admin', org=None)
         checker = permission_checker('om', 'delete')
 
-        result = await checker(session, None, user)
+        result = await checker(REQ, session, None, user)
 
         assert result is user
 
@@ -582,18 +586,42 @@ class TestPermissionChecker:
         await grant(session, 'ops', 'om', 'update', org='11gt', user=user)
         checker = permission_checker('om', 'update')
 
-        result = await checker(session, '11gt', user)
+        result = await checker(REQ, session, '11gt', user)
 
         assert result is user
 
     async def test_no_role_forbidden(self, session):
-        """Usuário sem nenhum vínculo é barrado (perms vazias)."""
+        """Sem vínculo na org ativa, a negação sinaliza a org revogada."""
         user = await make_user(session)
         checker = permission_checker('om', 'update')
 
         with pytest.raises(HTTPException) as exc:
-            await checker(session, '11gt', user)
+            await checker(REQ, session, '11gt', user)
         assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
+
+    async def test_no_role_system_context_stays_denied(self, session):
+        """Org nula nunca gera `ORG_ACCESS_REVOKED`."""
+        user = await make_user(session)
+        await bind_role(session, user, 'ops', org='11gt')
+        checker = permission_checker('om', 'update')
+
+        with pytest.raises(HTTPException) as exc:
+            await checker(REQ, session, None, user)
+        assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'Permissão negada: om.update'
+
+    async def test_fatbird_denial_checks_lotacao(self, session):
+        """No FatBird o acesso à org é a lotação ativa, não o `UserRole`."""
+        user = await make_user(session)
+        await bind_role(session, user, 'ops', org='11gt')
+        checker = permission_checker('om', 'update')
+
+        with pytest.raises(HTTPException) as exc:
+            await checker(
+                make_request(app_client='fatbird'), session, '11gt', user
+            )
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
 
     async def test_without_grant_forbidden(self, session):
         user = await make_user(session)
@@ -601,7 +629,7 @@ class TestPermissionChecker:
         checker = permission_checker('om', 'update')
 
         with pytest.raises(HTTPException) as exc:
-            await checker(session, '11gt', user)
+            await checker(REQ, session, '11gt', user)
         assert exc.value.status_code == HTTPStatus.FORBIDDEN
         assert exc.value.detail == 'Permissão negada: om.update'
 
@@ -611,8 +639,9 @@ class TestPermissionChecker:
         checker = permission_checker('om', 'update')
 
         with pytest.raises(HTTPException) as exc:
-            await checker(session, '11gt', user)
+            await checker(REQ, session, '11gt', user)
         assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
 
     async def test_grant_of_other_org_forbidden(self, session):
         user = await make_user(session)
@@ -620,5 +649,6 @@ class TestPermissionChecker:
         checker = permission_checker('om', 'update')
 
         with pytest.raises(HTTPException) as exc:
-            await checker(session, '11gt', user)
+            await checker(REQ, session, '11gt', user)
         assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'

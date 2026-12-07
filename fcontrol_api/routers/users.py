@@ -390,6 +390,7 @@ async def export_users(
 @router.get('/{user_id}', response_model=ApiResponse[UserFull])
 async def get_user(
     user_id: int,
+    request: Request,
     session: Session,
     active_org: ActiveOrgOptional,
     user: CurrentUser,
@@ -405,7 +406,7 @@ async def get_user(
     _ensure_user_in_active_org(db_user, active_org, user)
 
     await ensure_org_permission_or_owner(
-        user, session, active_org, 'users', 'view', db_user.id
+        user, session, active_org, 'users', 'view', db_user.id, request=request
     )
 
     return success_response(data=UserFull.model_validate(db_user))
@@ -415,6 +416,7 @@ async def get_user(
 async def update_user(
     user_id: int,
     user_patch: UserUpdate,
+    request: Request,
     session: Session,
     active_org: ActiveOrgOptional,
     user: CurrentUser,
@@ -429,7 +431,13 @@ async def update_user(
     _ensure_user_in_active_org(db_user, active_org, user)
 
     await ensure_org_permission_or_owner(
-        user, session, active_org, 'users', 'update', db_user.id
+        user,
+        session,
+        active_org,
+        'users',
+        'update',
+        db_user.id,
+        request=request,
     )
 
     patch = user_patch.model_dump(exclude_unset=True)
@@ -596,6 +604,7 @@ async def get_user_logs(
 )
 async def list_user_promos(
     user_id: int,
+    request: Request,
     session: Session,
     active_org: ActiveOrgOptional,
     user: CurrentUser,
@@ -609,7 +618,7 @@ async def list_user_promos(
     _ensure_user_in_active_org(db_user, active_org, user)
 
     await ensure_org_permission_or_owner(
-        user, session, active_org, 'users', 'view', user_id
+        user, session, active_org, 'users', 'view', user_id, request=request
     )
 
     promos = await session.scalars(

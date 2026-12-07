@@ -308,6 +308,7 @@ async def has_org_permission(
 
 def permission_checker(resource: str, action: str):
     async def check_permission(
+        request: Request,
         session: Session,
         active_org: ActiveOrgOptional,
         user: User = Depends(get_current_user),
@@ -328,6 +329,22 @@ def permission_checker(resource: str, action: str):
             for perm in roles.get('perms', [])
         )
         if not allowed:
+            # Rota com o gate em `dependencies=[...]` roda antes do
+            # `ActiveOrg`: sem esta conferência, quem perdeu a org do token
+            # receberia "Permissão negada" e o front não se recuperaria.
+            # Só na negação (sem custo no caminho feliz) e nunca com org
+            # nula (contexto Sistema).
+            if active_org is not None and not await user_has_org_access(
+                user.id,
+                active_org,
+                session,
+                getattr(request.state, 'app_client', None),
+            ):
+                raise HTTPException(
+                    status_code=HTTPStatus.FORBIDDEN,
+                    detail='ORG_ACCESS_REVOKED',
+                )
+
             raise HTTPException(
                 status_code=HTTPStatus.FORBIDDEN,
                 detail=f'Permissão negada: {resource}.{action}',
@@ -353,6 +370,7 @@ async def ensure_org_permission_or_owner(
     resource: str,
     action: str,
     owner_id: int | None,
+    request: Request | None = None,
 ) -> None:
     """Libera a ação se o usuário é o dono OU tem a permissão na org ativa.
 
@@ -362,11 +380,30 @@ async def ensure_org_permission_or_owner(
     permissão no vínculo da org ativa (admin tem bypass). `owner_id=None`
     representa "sem dono definido" (ex.: consulta ampla, sem filtro por
     usuário), caindo direto na checagem de permissão.
+
+    `request` é opcional e só serve a handler com `ActiveOrgOptional`, que
+    não passa pelo `require_active_org`: ao negar com org ativa não nula,
+    confere a org e responde `ORG_ACCESS_REVOKED` como o `ActiveOrg`.
+    Handler com `ActiveOrg` já está coberto e não precisa passá-lo.
     """
     if owner_id is not None and user.id == owner_id:
         return
 
     if await has_org_permission(user, session, active_org, resource, action):
         return
+
+    if (
+        request is not None
+        and active_org is not None
+        and not await user_has_org_access(
+            user.id,
+            active_org,
+            session,
+            getattr(request.state, 'app_client', None),
+        )
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN, detail='ORG_ACCESS_REVOKED'
+        )
 
     _deny_access(resource, action)

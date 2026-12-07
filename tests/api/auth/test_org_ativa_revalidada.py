@@ -5,9 +5,13 @@ O token carrega a org por até `ACCESS_TOKEN_EXPIRE_MINUTES`; se o vínculo
 responde 403 `ORG_ACCESS_REVOKED` — código de contrato com os fronts, que se
 recuperam com `POST /auth/refresh_token`.
 
-As rotas de prova só têm `ActiveOrg` (senão o gate de permissão responde
-antes): `GET /config/funcoes` e `GET /ops/aeronaves/`. Os testes afirmam
-sempre a `message`, nunca só o status.
+As rotas de prova da revalidação em si só têm `ActiveOrg`:
+`GET /config/funcoes` e `GET /ops/aeronaves/`. Quando o gate de permissão
+vem antes do `ActiveOrg` (`dependencies=[...]` no decorator), é o
+`permission_checker` que, ao negar, confere a org e responde o mesmo código:
+`GET /ops/om/{id}/logs` (gate no decorator) e `GET /users/`
+(`ActiveOrgOptional`). Os testes afirmam sempre a `message`, nunca só o
+status.
 """
 
 import base64
@@ -17,13 +21,17 @@ import pytest
 from jwt import decode
 from sqlalchemy import delete
 
+from fcontrol_api.enums.notificacao import NotifAudiencia, NotifEscopo
 from fcontrol_api.models.security.resources import UserRole
+from fcontrol_api.models.shared.notificacao import Notificacao
 from fcontrol_api.security import settings
 from tests.factories import TripFactory
 
 pytestmark = pytest.mark.anyio
 
 REVOGADO = 'ORG_ACCESS_REVOKED'
+NEGADO_OM = 'Permissão negada: ops.ordem_missao.view'
+URL_OM_LOGS = '/ops/om/1/logs'
 
 
 def _auth(token: str) -> dict:
@@ -217,3 +225,151 @@ async def test_rota_antes_sem_get_current_user_barra_inativo(
 
     assert response.status_code == HTTPStatus.FORBIDDEN
     assert response.json()['message'] == 'Usuário inativo'
+
+
+async def _remover_vinculo(session, user, org='11gt'):
+    await session.execute(
+        delete(UserRole).where(
+            UserRole.user_id == user.id, UserRole.organizacao_id == org
+        )
+    )
+    await session.commit()
+
+
+async def _negado(client, token, url, mensagem):
+    response = await client.get(url, headers=_auth(token))
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == mensagem
+
+
+async def test_gate_no_decorator_sinaliza_org_revogada(
+    client, users, session, make_org_token
+):
+    """Gate roda antes do `ActiveOrg`: ele mesmo responde o código."""
+    _, other = users
+    await _vinculos(session, other, '11gt')
+    token = await make_org_token(other, ensure_role=False)
+    await _negado(client, token, URL_OM_LOGS, NEGADO_OM)
+
+    await _remover_vinculo(session, other)
+
+    await _revogado(client, token, URL_OM_LOGS)
+
+
+async def test_gate_com_vinculo_sem_permissao_nao_vira_revogado(
+    client, token_sem_perm
+):
+    """Falso positivo: o vínculo existe, só falta o grant."""
+    await _negado(client, token_sem_perm, URL_OM_LOGS, NEGADO_OM)
+
+
+async def test_gate_active_org_optional_sinaliza_org_revogada(
+    client, users, session, make_org_token
+):
+    _, other = users
+    await _vinculos(session, other, '11gt')
+    token = await make_org_token(other, ensure_role=False)
+    await _negado(client, token, '/users/', 'Permissão negada: users.view')
+
+    await _remover_vinculo(session, other)
+
+    await _revogado(client, token, '/users/')
+
+
+async def test_contexto_sistema_sem_vinculo_segue_negado(
+    client, users, session, make_token
+):
+    """Org nula nunca gera o código: segue 'Permissão negada'."""
+    _, other = users
+    await _vinculos(session, other, '11gt')
+    token = await make_token(other, ensure_role=False)
+
+    await _negado(client, token, '/users/', 'Permissão negada: users.view')
+
+
+async def test_fatbird_com_lotacao_ativa_sem_gate_segue_negado(
+    client, users, session, make_org_token
+):
+    """Lotação ativa na sigla do token: a negação é de permissão."""
+    _, other = users
+    session.add(TripFactory(user_id=other.id, uae='11gt', active=True))
+    await session.commit()
+    token = await make_org_token(other, client_id='fatbird', ensure_role=False)
+
+    await _negado(client, token, URL_OM_LOGS, NEGADO_OM)
+
+
+async def test_fatbird_gate_sinaliza_lotacao_desativada_ou_outra_sigla(
+    client, users, session, make_org_token
+):
+    _, other = users
+    trip_11gt = TripFactory(user_id=other.id, uae='11gt', active=True)
+    session.add_all([trip_11gt, TripFactory(user_id=other.id, uae='1gt')])
+    await session.commit()
+    token_11gt = await make_org_token(
+        other, client_id='fatbird', ensure_role=False
+    )
+    await _negado(client, token_11gt, URL_OM_LOGS, NEGADO_OM)
+
+    trip_11gt.active = False
+    await session.commit()
+
+    await _revogado(client, token_11gt, URL_OM_LOGS)
+
+    # Sigla do token sem lotação alguma do usuário.
+    token_12gt = await make_org_token(
+        other, active_org='12gt', client_id='fatbird', ensure_role=False
+    )
+    await _revogado(client, token_12gt, URL_OM_LOGS)
+
+
+async def test_has_org_permission_em_active_org_optional_sinaliza_revogada(
+    client, users, session, make_org_token
+):
+    """`GET /users/{id}` (`ActiveOrgOptional`) não tem gate de decorator: a
+    negação vem de `ensure_org_permission_or_owner`, que também confere a org.
+    O dono segue lendo o próprio dado."""
+    me, other = users
+    await _vinculos(session, me, '11gt')
+    token = await make_org_token(me, ensure_role=False)
+    url_alvo = f'/users/{other.id}'
+    await _negado(client, token, url_alvo, 'Permissão negada: users.view')
+
+    await _remover_vinculo(session, me)
+
+    await _revogado(client, token, url_alvo)
+
+    proprio = await client.get(f'/users/{me.id}', headers=_auth(token))
+    assert proprio.status_code == HTTPStatus.OK
+
+
+async def test_resolver_tarefa_sinaliza_org_revogada(
+    client, users, session, make_org_token
+):
+    _, other = users
+    await _vinculos(session, other, '11gt')
+    token = await make_org_token(other, ensure_role=False)
+    tarefa = Notificacao(
+        uae='11gt',
+        escopo=NotifEscopo.TAREFA.value,
+        audiencia=NotifAudiencia.GESTOR.value,
+        tipo='cadastro.incompleto',
+        titulo='Complete o cadastro de um militar',
+        recurso='users',
+        req_resource='users',
+        req_action='update',
+        chave_dedupe='user:1',
+    )
+    session.add(tarefa)
+    await session.commit()
+    url = f'/notificacoes/{tarefa.id}/resolver'
+
+    response = await client.post(url, headers=_auth(token))
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == 'Permissão negada: users.update'
+
+    await _remover_vinculo(session, other)
+
+    response = await client.post(url, headers=_auth(token))
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == REVOGADO
