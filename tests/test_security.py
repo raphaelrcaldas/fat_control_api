@@ -46,7 +46,7 @@ from fcontrol_api.security import (
     verify_password,
     verify_pkce_challenge,
 )
-from tests.factories import UserFactory
+from tests.factories import TripFactory, UserFactory
 
 pytestmark = pytest.mark.anyio
 
@@ -325,20 +325,35 @@ class TestRequireAdmin:
 
         assert result is user
 
-    async def test_scope_mismatch_system_admin_in_org(self, session):
-        """Admin de sistema (org None) numa unidade ativa → SCOPE_FORBIDDEN."""
+    async def test_system_admin_sem_vinculo_na_org_ativa(self, session):
+        """Admin de sistema sem vínculo na org do token → org revogada."""
         user = await make_user(session)
         await bind_role(session, user, 'admin', org=None)
         req = make_request(active_org='11gt')
 
         with pytest.raises(HTTPException) as exc:
             await require_admin(req, session, user)
-        assert exc.value.detail == 'SCOPE_FORBIDDEN'
+        assert exc.value.status_code == HTTPStatus.FORBIDDEN
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
 
-    async def test_admin_of_other_org_forbidden(self, session):
+    async def test_admin_of_other_org_sem_vinculo_na_org_ativa(self, session):
+        """O vínculo admin de outra org não vale: sem acesso à org ativa."""
         user = await make_user(session)
         await bind_role(session, user, 'admin', org='1gt')
         req = make_request(active_org='11gt')
+
+        with pytest.raises(HTTPException) as exc:
+            await require_admin(req, session, user)
+        assert exc.value.detail == 'ORG_ACCESS_REVOKED'
+
+    async def test_fatbird_com_lotacao_ativa_segue_scope_forbidden(
+        self, session
+    ):
+        """No FatBird o acesso é a lotação: com ela, a negação é de escopo."""
+        user = await make_user(session)
+        session.add(TripFactory(user_id=user.id, uae='11gt', active=True))
+        await session.flush()
+        req = make_request(active_org='11gt', app_client='fatbird')
 
         with pytest.raises(HTTPException) as exc:
             await require_admin(req, session, user)

@@ -40,10 +40,10 @@ from fcontrol_api.schemas.notificacoes import (
 from fcontrol_api.schemas.response import ApiPaginatedResponse, ApiResponse
 from fcontrol_api.security import (
     ActiveOrgOptional,
+    ensure_org_not_revoked,
     get_current_user,
     has_org_permission,
 )
-from fcontrol_api.services.auth import user_has_org_access
 from fcontrol_api.services.logs import log_user_action
 from fcontrol_api.services.notificacoes import (
     audiencia_do_app,
@@ -311,12 +311,7 @@ async def resolver_notificacao(
     if not permitido:
         # `ActiveOrgOptional` não passa pelo `require_active_org`: ao negar,
         # confere a org do token e responde o mesmo código de contrato.
-        if active_org is not None and not await user_has_org_access(
-            user.id, active_org, session, app_client
-        ):
-            raise HTTPException(
-                status_code=HTTPStatus.FORBIDDEN, detail='ORG_ACCESS_REVOKED'
-            )
+        await ensure_org_not_revoked(user.id, active_org, session, app_client)
         raise HTTPException(
             status_code=HTTPStatus.FORBIDDEN,
             detail=(

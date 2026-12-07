@@ -126,6 +126,37 @@ async def get_current_user(request: Request, session: Session):
     return user
 
 
+async def ensure_org_not_revoked(
+    user_id: int,
+    active_org: str | None,
+    session: AsyncSession,
+    app_client: str | None,
+) -> None:
+    """Levanta 403 `ORG_ACCESS_REVOKED` se o usuário perdeu a org do token.
+
+    Ponto único da regra: `require_active_org` chama sempre; os gates
+    (`permission_checker`, `require_admin`, `ensure_org_permission_or_owner`,
+    resolução de tarefa em `/notificacoes`) chamam **ao negar**, antes da
+    negação própria — assim o caminho autorizado não paga a consulta.
+    Org nula (contexto Sistema) nunca gera o código.
+
+    'ORG_ACCESS_REVOKED' é um código de contrato com os frontends: o token
+    ainda aponta para uma org em que o usuário perdeu o vínculo (ou a
+    lotação, no FatBird). De propósito NÃO é 'SCOPE_FORBIDDEN' (o client
+    redirecionaria para /403, sem recuperação) nem 401 (derrubaria a
+    sessão): o front se recupera com `POST /auth/refresh_token`, que reemite
+    o token numa org válida. As rotas de recuperação (`/auth/refresh_token`,
+    `/auth/switch-org`, `/users/me`) não passam por aqui.
+    """
+    if active_org is None:
+        return
+
+    if not await user_has_org_access(user_id, active_org, session, app_client):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN, detail='ORG_ACCESS_REVOKED'
+        )
+
+
 async def require_admin(
     request: Request,
     session: Session,
@@ -134,7 +165,8 @@ async def require_admin(
     """Valida se o usuário é admin **na organização ativa** (do token).
 
     Os poderes acompanham a org ativa do `OrgSwitcher`: o vínculo admin
-    deve existir para `(user, active_org)`. Senão, HTTP 403.
+    deve existir para `(user, active_org)`. Senão, 403 `SCOPE_FORBIDDEN` —
+    ou `ORG_ACCESS_REVOKED` quando o usuário nem tem mais acesso à org.
     """
     active_org = getattr(request.state, 'active_org', None)
 
@@ -148,9 +180,18 @@ async def require_admin(
     )
 
     if not ur or not ur.role or (ur.role.name.lower() != 'admin'):
+        # Quem perdeu a org do token não é "proibido neste contexto".
+        await ensure_org_not_revoked(
+            user.id,
+            active_org,
+            session,
+            getattr(request.state, 'app_client', None),
+        )
+
         # 'SCOPE_FORBIDDEN' é um código de contrato com o frontend:
         # o interceptor (services/Api.ts) o lê em `message` e redireciona
-        # para /403. Sinaliza "rota proibida neste contexto" — distinto de
+        # para /403. Sinaliza "rota proibida neste contexto" (a org em si
+        # segue válida; a revogada saiu acima) — distinto de
         # 403 de ação (ex.: _ensure_org_in_scope), que mantêm mensagem
         # humana e são tratados pelo caller (toast).
         raise HTTPException(
@@ -261,20 +302,9 @@ async def require_active_org(
             detail='Selecione uma organização ativa para acessar estes dados',
         )
 
-    if not await user_has_org_access(
+    await ensure_org_not_revoked(
         user.id, active_org, session, request.state.app_client
-    ):
-        # 'ORG_ACCESS_REVOKED' é um código de contrato com os frontends: o
-        # token ainda aponta para uma org em que o usuário perdeu o vínculo
-        # (ou a lotação, no FatBird). De propósito NÃO é 'SCOPE_FORBIDDEN'
-        # (o client redirecionaria para /403, sem recuperação) nem 401
-        # (derrubaria a sessão): o front se recupera com
-        # `POST /auth/refresh_token`, que reemite o token numa org válida.
-        # As rotas de recuperação (`/auth/refresh_token`, `/auth/switch-org`,
-        # `/users/me`) não usam `ActiveOrg` e por isso ficam fora.
-        raise HTTPException(
-            status_code=HTTPStatus.FORBIDDEN, detail='ORG_ACCESS_REVOKED'
-        )
+    )
 
     return active_org
 
@@ -332,18 +362,12 @@ def permission_checker(resource: str, action: str):
             # Rota com o gate em `dependencies=[...]` roda antes do
             # `ActiveOrg`: sem esta conferência, quem perdeu a org do token
             # receberia "Permissão negada" e o front não se recuperaria.
-            # Só na negação (sem custo no caminho feliz) e nunca com org
-            # nula (contexto Sistema).
-            if active_org is not None and not await user_has_org_access(
+            await ensure_org_not_revoked(
                 user.id,
                 active_org,
                 session,
                 getattr(request.state, 'app_client', None),
-            ):
-                raise HTTPException(
-                    status_code=HTTPStatus.FORBIDDEN,
-                    detail='ORG_ACCESS_REVOKED',
-                )
+            )
 
             raise HTTPException(
                 status_code=HTTPStatus.FORBIDDEN,
@@ -392,18 +416,12 @@ async def ensure_org_permission_or_owner(
     if await has_org_permission(user, session, active_org, resource, action):
         return
 
-    if (
-        request is not None
-        and active_org is not None
-        and not await user_has_org_access(
+    if request is not None:
+        await ensure_org_not_revoked(
             user.id,
             active_org,
             session,
             getattr(request.state, 'app_client', None),
-        )
-    ):
-        raise HTTPException(
-            status_code=HTTPStatus.FORBIDDEN, detail='ORG_ACCESS_REVOKED'
         )
 
     _deny_access(resource, action)

@@ -276,6 +276,40 @@ async def test_gate_active_org_optional_sinaliza_org_revogada(
     await _revogado(client, token, '/users/')
 
 
+async def test_gate_de_admin_sinaliza_org_revogada(
+    client, users, session, make_org_token
+):
+    """`require_admin`: com vínculo não-admin é escopo; sem vínculo, org."""
+    _, other = users
+    await _vinculos(session, other, '11gt')
+    token = await make_org_token(other, ensure_role=False)
+    await _negado(client, token, '/security/roles/', 'SCOPE_FORBIDDEN')
+
+    await _remover_vinculo(session, other)
+
+    await _revogado(client, token, '/security/roles/')
+
+
+async def test_gate_de_admin_fatbird_sinaliza_lotacao_desativada(
+    client, users, session, make_org_token
+):
+    """No FatBird o acesso é a lotação: ativa, a negação é de escopo.
+
+    A segunda lotação mantém o acesso ao app, que é conferido antes.
+    """
+    _, other = users
+    trip = TripFactory(user_id=other.id, uae='11gt', active=True)
+    session.add_all([trip, TripFactory(user_id=other.id, uae='1gt')])
+    await session.commit()
+    token = await make_org_token(other, client_id='fatbird', ensure_role=False)
+    await _negado(client, token, '/security/roles/', 'SCOPE_FORBIDDEN')
+
+    trip.active = False
+    await session.commit()
+
+    await _revogado(client, token, '/security/roles/')
+
+
 async def test_contexto_sistema_sem_vinculo_segue_negado(
     client, users, session, make_token
 ):
