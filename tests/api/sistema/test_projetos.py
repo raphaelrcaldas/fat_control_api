@@ -28,6 +28,8 @@ from fcontrol_api.models.shared.aeronaves import (
     ProjetoAnv,
     TenantProjeto,
 )
+from fcontrol_api.models.shared.organizacao import Organizacao
+from fcontrol_api.models.shared.tenant import Tenant
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from tests.factories import TripFactory
 
@@ -170,6 +172,69 @@ async def test_list_projetos_ordenado_por_modelo(client, token_sistema):
     assert modelos.index('AAA-1') < modelos.index('AAA-2')
 
 
+@pytest.fixture
+async def dois_tenants_no_novo(session, projeto_novo):
+    """Tenants novos associados ao `NOVO_ID` fora da ordem alfabética
+    (`zztb` antes de `zzta`), para a ordem da resposta não coincidir com a
+    de inserção."""
+    siglas = ('zztb', 'zzta')
+    session.add_all([Organizacao(sigla=s, nome=f'Tenant {s}') for s in siglas])
+    await session.flush()
+    session.add_all([Tenant(organizacao_id=s) for s in siglas])
+    await session.flush()
+    for sigla in siglas:
+        session.add(TenantProjeto(uae=sigla, projeto=NOVO_ID))
+        await session.flush()
+    await session.commit()
+
+
+async def _listar(client, token_sistema):
+    response = await client.get('/projetos/', headers=bearer(token_sistema))
+    assert response.status_code == HTTPStatus.OK
+    return {p['id_projeto']: p for p in response.json()['data']}
+
+
+async def test_list_projetos_sem_associacao_tenants_vazio(
+    client, token_sistema, projeto_novo
+):
+    por_id = await _listar(client, token_sistema)
+
+    assert por_id[NOVO_ID] == {
+        'id_projeto': NOVO_ID,
+        'modelo': NOVO_MODELO,
+        'tenants': [],
+    }
+
+
+async def test_list_projetos_tenants_em_ordem_ascendente(
+    client, token_sistema, dois_tenants_no_novo
+):
+    por_id = await _listar(client, token_sistema)
+
+    assert por_id[NOVO_ID]['tenants'] == ['zzta', 'zztb']
+
+
+async def test_list_projetos_tenants_nao_vazam_entre_projetos(
+    client, session, token_sistema, dois_tenants_no_novo
+):
+    """Cada projeto traz só as próprias associações. Cria um segundo projeto
+    e um terceiro tenant, cada um no seu projeto, sem depender do seed."""
+    session.add_all([
+        ProjetoAnv(id_projeto='Y8', modelo='YY-8'),
+        Organizacao(sigla='zztc', nome='Tenant zztc'),
+    ])
+    await session.flush()
+    session.add(Tenant(organizacao_id='zztc'))
+    await session.flush()
+    session.add(TenantProjeto(uae='zztc', projeto='Y8'))
+    await session.commit()
+
+    por_id = await _listar(client, token_sistema)
+
+    assert por_id[NOVO_ID]['tenants'] == ['zzta', 'zztb']
+    assert por_id['Y8']['tenants'] == ['zztc']
+
+
 # ========================================
 # POST /projetos/
 # ========================================
@@ -289,6 +354,28 @@ async def test_create_projeto_payload_invalido_422(
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert await _total(session) == antes
+
+
+@pytest.mark.parametrize('id_projeto', ['A/', 'A?', '..', 'A#', 'A-'])
+async def test_create_projeto_id_com_caractere_de_url_422(
+    client, session, token_sistema, id_projeto
+):
+    """O id vai na URL de `PUT/DELETE`: só letras e dígitos, senão o projeto
+    ficaria inalcançável por API."""
+    antes = await _total(session)
+
+    response = await client.post(
+        '/projetos/',
+        json={'id_projeto': id_projeto, 'modelo': 'X-1'},
+        headers=bearer(token_sistema),
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert (
+        response.json()['errors']['body.id_projeto']
+        == 'Value error, O id do projeto deve ter 2 letras ou dígitos'
+    )
     assert await _total(session) == antes
 
 

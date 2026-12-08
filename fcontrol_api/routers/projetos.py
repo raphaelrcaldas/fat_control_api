@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from fcontrol_api.database import get_session
-from fcontrol_api.models.shared.aeronaves import ProjetoAnv
+from fcontrol_api.models.shared.aeronaves import ProjetoAnv, TenantProjeto
 from fcontrol_api.schemas.projeto import (
+    ProjetoAdminOut,
     ProjetoCreate,
     ProjetoOut,
     ProjetoUpdate,
@@ -29,13 +30,32 @@ router = APIRouter(
 )
 
 
-@router.get('/', response_model=ApiResponse[list[ProjetoOut]])
+@router.get('/', response_model=ApiResponse[list[ProjetoAdminOut]])
 async def list_projetos(session: Session):
     projetos = await session.scalars(
         select(ProjetoAnv).order_by(ProjetoAnv.modelo)
     )
+    # Duas consultas fixas, mescladas aqui: o `order_by` já entrega cada
+    # lista de tenants em ordem ascendente, e projeto sem associação fica
+    # com `[]` sem COALESCE de array vazio no SQL.
+    associacoes = await session.execute(
+        select(TenantProjeto.projeto, TenantProjeto.uae).order_by(
+            TenantProjeto.uae
+        )
+    )
+    tenants_por_projeto: dict[str, list[str]] = {}
+    for projeto, uae in associacoes:
+        tenants_por_projeto.setdefault(projeto, []).append(uae)
+
     return success_response(
-        data=[ProjetoOut.model_validate(p) for p in projetos]
+        data=[
+            ProjetoAdminOut(
+                id_projeto=p.id_projeto,
+                modelo=p.modelo,
+                tenants=tenants_por_projeto.get(p.id_projeto, []),
+            )
+            for p in projetos
+        ]
     )
 
 

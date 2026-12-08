@@ -668,6 +668,20 @@ async def test_add_projeto_payload_invalido_422(
     assert await projetos_de(session, TEN) == ['C8']
 
 
+async def test_add_projeto_id_com_caractere_de_url_422(
+    client, session, cenario, token_sistema
+):
+    response = await client.post(
+        f'{URL}{TEN}/projetos',
+        json={'projeto': 'A/'},
+        headers=bearer(token_sistema),
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'body.projeto' in response.json()['errors']
+    assert await projetos_de(session, TEN) == ['C8']
+
+
 async def test_remove_projeto_nao_associado_404(
     client, session, cenario, token_sistema
 ):
