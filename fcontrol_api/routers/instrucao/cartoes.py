@@ -130,11 +130,17 @@ async def get_cartoes_orfaos(session: Session, active_org: ActiveOrg):
     result = await session.execute(
         select(User)
         .join(Cartao, Cartao.user_id == User.id)
+        .join(PostoGrad, PostoGrad.short == User.p_g)
         .where(
             User.active.is_(False),
             User.unidade == active_org,
         )
-        .order_by(User.nome_guerra, User.id)
+        .order_by(
+            PostoGrad.ant.asc(),
+            User.ult_promo.asc().nulls_first(),
+            func.coalesce(User.ant_rel, 0).asc(),
+            User.id,
+        )
     )
 
     itens = [

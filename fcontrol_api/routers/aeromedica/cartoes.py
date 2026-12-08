@@ -204,6 +204,7 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
                 'atas_size'
             ),
         )
+        .join(PostoGrad, PostoGrad.short == User.p_g)
         .outerjoin(CartaoSaude, CartaoSaude.user_id == User.id)
         .outerjoin(AtaInspecao, AtaInspecao.user_id == User.id)
         .where(
@@ -216,6 +217,7 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
             User.nome_guerra,
             User.nome_completo,
             CartaoSaude.id,
+            PostoGrad.ant,
         )
         .having(
             or_(
@@ -223,7 +225,12 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
                 func.count(AtaInspecao.id) > 0,
             )
         )
-        .order_by(User.nome_guerra, User.id)
+        .order_by(
+            PostoGrad.ant.asc(),
+            User.ult_promo.asc().nulls_first(),
+            func.coalesce(User.ant_rel, 0).asc(),
+            User.id,
+        )
     )
 
     itens = []

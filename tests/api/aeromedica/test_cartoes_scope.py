@@ -8,6 +8,7 @@ Nos seeds há duas orgs: '11gt' (canônica) e '1gt' (cross-org).
 """
 
 import json
+from datetime import date
 from http import HTTPStatus
 
 import pytest
@@ -39,8 +40,8 @@ async def admin_1gt_token(users, session, make_org_token):
     return await make_org_token(other, active_org='1gt')
 
 
-async def _mk_user(session, *, unidade, active=True):
-    user = UserFactory(unidade=unidade)
+async def _mk_user(session, *, unidade, active=True, **user_kwargs):
+    user = UserFactory(unidade=unidade, **user_kwargs)
     user.active = active
     session.add(user)
     await session.flush()
@@ -208,6 +209,48 @@ async def test_orfaos_escopado_por_org(
     assert row['total_atas'] == 2
     assert data['total_cartoes'] == 1
     assert data['total_atas'] == 2
+
+
+async def test_orfaos_ordenados_por_antiguidade(client, session, token):
+    """Posto mais antigo primeiro; no mesmo posto, ult_promo mais antiga.
+
+    O endpoint agrupa por militar: a ordenação por `PostoGrad.ant` precisa
+    estar no GROUP BY, e as atas não podem duplicar linha nem a contagem.
+    """
+    cb_novo = await _mk_user(
+        session,
+        unidade='11gt',
+        active=False,
+        p_g='cb',
+        ult_promo=date(2020, 1, 1),
+    )
+    um_t = await _mk_user(
+        session,
+        unidade='11gt',
+        active=False,
+        p_g='1t',
+        ult_promo=date(2022, 1, 1),
+    )
+    cb_antigo = await _mk_user(
+        session,
+        unidade='11gt',
+        active=False,
+        p_g='cb',
+        ult_promo=date(2015, 1, 1),
+    )
+    for user in (cb_novo, um_t, cb_antigo):
+        await _mk_cartao(session, user.id)
+        await _mk_ata(session, user.id)
+    await session.commit()
+
+    resp = await client.get(ORFAOS_URL, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    esperado = [um_t.id, cb_antigo.id, cb_novo.id]
+    itens = resp.json()['data']['itens']
+    assert [i['user_id'] for i in itens if i['user_id'] in esperado] == (
+        esperado
+    )
+    assert all(i['total_atas'] == 1 for i in itens)
 
 
 async def test_orfaos_delete_remove_cartao_e_atas(client, session, token):

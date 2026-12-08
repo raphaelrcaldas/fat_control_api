@@ -6,6 +6,7 @@ e writes ficam restritos aos tripulantes da unidade; a limpeza de imagens
 órfãs, aos usuários inativos da unidade (`User.unidade`).
 """
 
+from datetime import date
 from http import HTTPStatus
 
 import pytest
@@ -33,8 +34,8 @@ async def admin_1gt_token(users, session, make_org_token):
     return await make_org_token(other, active_org='1gt')
 
 
-async def _mk_trip(session, *, uae, active=True):
-    user = UserFactory(unidade=uae)
+async def _mk_trip(session, *, uae, active=True, **user_kwargs):
+    user = UserFactory(unidade=uae, **user_kwargs)
     user.active = active
     session.add(user)
     await session.flush()
@@ -136,6 +137,40 @@ async def test_orfaos_escopado_por_org(client, session, token):
     assert u11.id in ids
     assert u1.id not in ids
     assert data['total_registros'] == 1
+
+
+async def test_orfaos_ordenados_por_antiguidade(client, session, token):
+    """Posto mais antigo primeiro; no mesmo posto, ult_promo mais antiga."""
+    cb_novo, _ = await _mk_trip(
+        session,
+        uae='11gt',
+        active=False,
+        p_g='cb',
+        ult_promo=date(2020, 1, 1),
+    )
+    um_t, _ = await _mk_trip(
+        session,
+        uae='11gt',
+        active=False,
+        p_g='1t',
+        ult_promo=date(2022, 1, 1),
+    )
+    cb_antigo, _ = await _mk_trip(
+        session,
+        uae='11gt',
+        active=False,
+        p_g='cb',
+        ult_promo=date(2015, 1, 1),
+    )
+    for user in (cb_novo, um_t, cb_antigo):
+        await _mk_passaporte(session, user.id, file_path='passaporte/x/a.jpg')
+    await session.commit()
+
+    resp = await client.get(ORFAOS_URL, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    esperado = [um_t.id, cb_antigo.id, cb_novo.id]
+    ids = [i['user_id'] for i in resp.json()['data']['itens']]
+    assert [i for i in ids if i in esperado] == esperado
 
 
 async def test_orfaos_delete_remove_registro(client, session, token):

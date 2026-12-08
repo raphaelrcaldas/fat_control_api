@@ -23,8 +23,8 @@ def _auth(token):
     return {'Authorization': f'Bearer {token}'}
 
 
-async def _mk_trip(session, *, uae, active):
-    user = UserFactory(unidade=uae)
+async def _mk_trip(session, *, uae, active, **user_kwargs):
+    user = UserFactory(unidade=uae, **user_kwargs)
     user.active = active
     session.add(user)
     await session.flush()
@@ -32,6 +32,54 @@ async def _mk_trip(session, *, uae, active):
     session.add(trip)
     await session.flush()
     return trip
+
+
+async def test_orfaos_ordenados_por_antiguidade(client, session, token):
+    """Posto mais antigo primeiro; no mesmo posto, ult_promo mais antiga.
+
+    O endpoint agrupa por tripulante: o join de User/PostoGrad só para
+    ordenar não pode duplicar linha nem alterar `quads_count`.
+    """
+    trips = {
+        'cb_novo': await _mk_trip(
+            session,
+            uae='11gt',
+            active=False,
+            p_g='cb',
+            ult_promo=date(2020, 1, 1),
+        ),
+        'um_t': await _mk_trip(
+            session,
+            uae='11gt',
+            active=False,
+            p_g='1t',
+            ult_promo=date(2022, 1, 1),
+        ),
+        'cb_antigo': await _mk_trip(
+            session,
+            uae='11gt',
+            active=False,
+            p_g='cb',
+            ult_promo=date(2015, 1, 1),
+        ),
+    }
+    for trip in trips.values():
+        session.add(QuadFactory(trip_id=trip.id))
+        session.add(QuadFactory(trip_id=trip.id))
+    await session.commit()
+
+    resp = await client.get(ORFAOS_URL, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    esperado = [
+        trips['um_t'].id,
+        trips['cb_antigo'].id,
+        trips['cb_novo'].id,
+    ]
+    entradas = resp.json()['data']
+    assert [
+        e['trip']['id'] for e in entradas if e['trip']['id'] in esperado
+    ] == (esperado)
+    assert all(e['quads_count'] == 2 for e in entradas)
 
 
 async def test_orfaos_delete_nao_remove_de_outra_org(client, session, token):

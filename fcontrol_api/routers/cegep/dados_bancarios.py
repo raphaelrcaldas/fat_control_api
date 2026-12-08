@@ -12,6 +12,7 @@ from sqlalchemy.future import select
 
 from fcontrol_api.database import get_session
 from fcontrol_api.models.cegep.dados_bancarios import DadosBancarios
+from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.cegep.dados_bancarios import (
     DadosBancariosBulkDelete,
@@ -110,8 +111,14 @@ async def get_dados_bancarios_orfaos(
     query = (
         select(DadosBancarios)
         .join(User)
+        .join(PostoGrad, PostoGrad.short == User.p_g)
         .where(User.active.is_(False), User.unidade == active_org)
-        .order_by(DadosBancarios.id)
+        .order_by(
+            PostoGrad.ant.asc(),
+            User.ult_promo.asc().nulls_first(),
+            func.coalesce(User.ant_rel, 0).asc(),
+            User.id,
+        )
     )
 
     result = await session.execute(query)

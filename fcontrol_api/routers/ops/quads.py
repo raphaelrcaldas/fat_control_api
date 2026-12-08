@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from fcontrol_api.database import get_session
 from fcontrol_api.enums.notificacao import NotifTipo
 from fcontrol_api.models.shared.funcoes import FuncaoUae
+from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.quads import (
     Quad,
     QuadsFunc,
@@ -326,13 +327,20 @@ async def list_orphan_quads(session: Session, active_org: ActiveOrg):
     query = (
         select(Tripulante, func.count(Quad.id).label('quads_count'))
         .join(Quad, Quad.trip_id == Tripulante.id)
+        .join(User, User.id == Tripulante.user_id)
+        .join(PostoGrad, PostoGrad.short == User.p_g)
         .where(
             Tripulante.uae == active_org,
             Tripulante.active.is_(False),
         )
-        .group_by(Tripulante.id)
+        .group_by(Tripulante.id, User.id, PostoGrad.ant)
         .options(selectinload(Tripulante.user).selectinload(User.posto))
-        .order_by(Tripulante.id)
+        .order_by(
+            PostoGrad.ant.asc(),
+            User.ult_promo.asc().nulls_first(),
+            func.coalesce(User.ant_rel, 0).asc(),
+            Tripulante.id,
+        )
     )
 
     result = await session.execute(query)

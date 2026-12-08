@@ -5,6 +5,7 @@ admin da '11gt' não apaga cartão de tripulante da '1gt' (404 na resolução
 do tripulante fora da org).
 """
 
+from datetime import date
 from http import HTTPStatus
 
 import pytest
@@ -35,8 +36,8 @@ async def trip_1gt(session):
     return trip
 
 
-async def _mk_user_cartao(session, *, unidade):
-    user = UserFactory(unidade=unidade)
+async def _mk_user_cartao(session, *, unidade, **user_kwargs):
+    user = UserFactory(unidade=unidade, **user_kwargs)
     user.active = False
     session.add(user)
     await session.flush()
@@ -96,6 +97,25 @@ async def test_orfaos_escopado_por_org(client, session, token):
     ids = {i['user_id'] for i in resp.json()['data']['itens']}
     assert u11.id in ids
     assert u1.id not in ids
+
+
+async def test_orfaos_ordenados_por_antiguidade(client, session, token):
+    """Posto mais antigo primeiro; no mesmo posto, ult_promo mais antiga."""
+    cb_novo, _ = await _mk_user_cartao(
+        session, unidade='11gt', p_g='cb', ult_promo=date(2020, 1, 1)
+    )
+    um_t, _ = await _mk_user_cartao(
+        session, unidade='11gt', p_g='1t', ult_promo=date(2022, 1, 1)
+    )
+    cb_antigo, _ = await _mk_user_cartao(
+        session, unidade='11gt', p_g='cb', ult_promo=date(2015, 1, 1)
+    )
+
+    resp = await client.get(ORFAOS_URL, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    esperado = [um_t.id, cb_antigo.id, cb_novo.id]
+    ids = [i['user_id'] for i in resp.json()['data']['itens']]
+    assert [i for i in ids if i in esperado] == esperado
 
 
 async def test_orfaos_delete_nao_remove_de_outra_org(client, session, token):
