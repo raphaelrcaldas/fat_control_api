@@ -6,7 +6,8 @@ fixture `storage` (autouse) troca esses três no módulo do router e nenhuma
 chamada de rede acontece. O gate do upload resolve `create` (primeira
 imagem do tipo) ou `update` (substituição) no handler; o do delete é
 `delete` direto na rota. Os demais caminhos do módulo estão em
-`test_passaportes_scope.py`.
+`test_passaportes_scope.py` e `test_passaportes_escrita.py` (listagem,
+upsert, delete e órfãos).
 """
 
 import re
@@ -14,6 +15,7 @@ from http import HTTPStatus
 from io import BytesIO
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from PIL import Image
 from sqlalchemy import select
 
@@ -26,6 +28,9 @@ pytestmark = pytest.mark.anyio
 URL = '/inteligencia/passaportes/'
 IMG_RESOURCE = 'inteligencia.passaportes.imagem'
 BUCKET = 'inteligencia'
+STORAGE_INDISPONIVEL = (
+    'Armazenamento indisponível; nada foi alterado. Tente novamente.'
+)
 JPEG_MAGIC = b'\xff\xd8\xff'
 
 
@@ -54,11 +59,12 @@ class FakeStorage:
         self.uploads: list[dict] = []
         self.deletes: list[tuple[str, str]] = []
         self.falha_no_delete = False
-        self.falha_no_upload = False
+        # Exceção a levantar no upload (None = sem falha).
+        self.erro_no_upload: Exception | None = None
 
     def upload(self, bucket, path, data, content_type, size):
-        if self.falha_no_upload:
-            raise RuntimeError('storage fora do ar')
+        if self.erro_no_upload is not None:
+            raise self.erro_no_upload
         self.uploads.append({
             'bucket': bucket,
             'path': path,
@@ -70,7 +76,7 @@ class FakeStorage:
     def delete(self, bucket, path):
         self.deletes.append((bucket, path))
         if self.falha_no_delete:
-            raise RuntimeError('storage fora do ar')
+            raise EndpointConnectionError(endpoint_url='https://storage.test')
         self.objetos.pop(path, None)
 
     @staticmethod
@@ -285,41 +291,88 @@ async def test_upload_tolera_falha_ao_remover_a_antiga(
     assert reg.passaporte_file_path in storage.objetos
 
 
-async def test_upload_com_storage_fora_do_ar_nao_grava_a_coluna(
-    client, session, token, storage
+@pytest.fixture
+def transacao(session, monkeypatch):
+    """Registra commit/rollback da sessão compartilhada com a rota.
+
+    O rollback do handler desfaz a transação inteira do teste (o client
+    compartilha a sessão da fixture), então reler o banco depois dele não
+    distingue "nada gravado" de "setup desfeito". O que se afirma é o
+    contrato: a rota reverte e nunca confirma. Em produção cada requisição
+    tem a sua sessão.
+    """
+    chamadas = {'commit': 0, 'rollback': 0}
+    commit, rollback = session.commit, session.rollback
+
+    async def commit_espiao():
+        chamadas['commit'] += 1
+        await commit()
+
+    async def rollback_espiao():
+        chamadas['rollback'] += 1
+        await rollback()
+
+    monkeypatch.setattr(session, 'commit', commit_espiao)
+    monkeypatch.setattr(session, 'rollback', rollback_espiao)
+    return chamadas
+
+
+@pytest.mark.parametrize(
+    'erro',
+    [
+        EndpointConnectionError(endpoint_url='https://storage.test'),
+        ClientError(
+            {'Error': {'Code': 'SlowDown', 'Message': 'x'}}, 'PutObject'
+        ),
+    ],
+    ids=['botocore-endpoint', 'client-error'],
+)
+async def test_upload_com_storage_fora_do_ar_503_e_nao_toca_no_bucket(
+    client, session, token, storage, transacao, erro
 ):
-    """Sem o objeto no bucket, a chave nova não chega ao banco."""
+    """Storage fora: 503 no envelope, sem commit e sem mexer no bucket."""
     antiga = 'passaporte/1/antiga.jpg'
-    user, trip = await _mk_trip(session, passaporte_key=antiga)
-    user_id = user.id
+    _, trip = await _mk_trip(session, passaporte_key=antiga)
     storage.objetos[antiga] = b'velho'
-    storage.falha_no_upload = True
+    storage.erro_no_upload = erro
+    transacao.update(commit=0, rollback=0)  # zera o que o setup contou
 
-    # Sem handler genérico, a exceção propaga até o cliente de teste.
-    with pytest.raises(RuntimeError, match='storage fora do ar'):
-        await _upload(client, token, trip.id)
+    resp = await _upload(client, token, trip.id)
 
-    # Descarta o pendente (nunca chegou a flush): só o que a rota gravou conta.
-    session.expunge_all()
-    reg = await _registro(session, user_id)
-    assert reg.passaporte_file_path == antiga
+    assert resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert resp.json()['status'] == 'error'
+    assert resp.json()['message'] == STORAGE_INDISPONIVEL
+    assert transacao == {'commit': 0, 'rollback': 1}
     assert storage.uploads == []
-    assert storage.deletes == []
+    assert storage.deletes == []  # a imagem antiga segue no bucket
     assert storage.objetos == {antiga: b'velho'}
 
 
+@pytest.mark.parametrize(
+    'erro',
+    [
+        EndpointConnectionError(endpoint_url='https://storage.test'),
+        ClientError(
+            {'Error': {'Code': 'SlowDown', 'Message': 'x'}}, 'PutObject'
+        ),
+    ],
+    ids=['botocore-endpoint', 'client-error'],
+)
 async def test_upload_com_storage_fora_do_ar_nao_cria_registro(
-    client, session, token, storage
+    client, session, token, storage, transacao, erro
 ):
-    user, trip = await _mk_trip(session)
-    user_id = user.id
-    storage.falha_no_upload = True
+    """Primeiro envio sem storage: o `Passaporte` pendente é descartado."""
+    _, trip = await _mk_trip(session)
+    storage.erro_no_upload = erro
+    transacao.update(commit=0, rollback=0)
 
-    with pytest.raises(RuntimeError, match='storage fora do ar'):
-        await _upload(client, token, trip.id)
+    resp = await _upload(client, token, trip.id)
 
-    session.expunge_all()  # descarta o `Passaporte` pendente, nunca gravado
-    assert await _registro(session, user_id) is None
+    assert resp.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert resp.json()['status'] == 'error'
+    assert resp.json()['message'] == STORAGE_INDISPONIVEL
+    assert transacao == {'commit': 0, 'rollback': 1}
+    assert not [o for o in session.new if isinstance(o, Passaporte)]
     assert storage.objetos == {}
 
 
@@ -341,6 +394,27 @@ async def test_upload_falha_no_commit_remove_o_objeto_enviado(
     (up,) = storage.uploads
     assert storage.deletes == [(BUCKET, up['path'])]
     assert storage.objetos == {}
+
+
+async def test_upload_falha_no_commit_e_na_compensacao_propaga_a_do_commit(
+    client, session, token, storage, monkeypatch
+):
+    """Se remover o objeto também falha, sobe o erro do commit."""
+    _, trip = await _mk_trip(session)
+    storage.falha_no_delete = True
+
+    async def commit_quebrado():
+        raise RuntimeError('banco fora do ar')
+
+    monkeypatch.setattr(session, 'commit', commit_quebrado)
+
+    # A exceção do storage (EndpointConnectionError) não pode mascarar a
+    # do commit.
+    with pytest.raises(RuntimeError, match='banco fora do ar'):
+        await _upload(client, token, trip.id)
+
+    (up,) = storage.uploads
+    assert storage.deletes == [(BUCKET, up['path'])]  # a remoção foi tentada
 
 
 async def test_upload_tipo_invalido_422(client, session, token, storage):

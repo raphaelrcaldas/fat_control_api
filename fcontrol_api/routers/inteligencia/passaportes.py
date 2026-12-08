@@ -6,6 +6,7 @@ from enum import Enum
 from http import HTTPStatus
 from typing import Annotated
 
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,6 +79,10 @@ PASSAPORTE_PREFIX = 'passaporte'
 VISA_PREFIX = 'visa'
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+STORAGE_INDISPONIVEL = (
+    'Armazenamento indisponível; nada foi alterado. Tente novamente.'
+)
 
 
 class TipoImagem(str, Enum):
@@ -432,13 +437,24 @@ async def upload_imagem_passaporte(
     )
     path = f'{prefix}/{tripulante.user_id}/{timestamp}_{nome}.jpg'
 
-    upload_file(
-        bucket=BUCKET,
-        path=path,
-        data=conteudo,
-        content_type='image/jpeg',
-        size=tamanho,
-    )
+    try:
+        await asyncio.to_thread(
+            upload_file,
+            bucket=BUCKET,
+            path=path,
+            data=conteudo,
+            content_type='image/jpeg',
+            size=tamanho,
+        )
+    except (BotoCoreError, ClientError):
+        logger.exception('Falha ao enviar %s ao bucket', path)
+        # Descarta o `Passaporte` pendente: sem o objeto no bucket, nada
+        # (nem o registro vazio) pode ser gravado.
+        await session.rollback()
+        raise HTTPException(
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+            detail=STORAGE_INDISPONIVEL,
+        )
 
     if tipo is TipoImagem.passaporte:
         passaporte.passaporte_file_path = path
@@ -451,7 +467,11 @@ async def upload_imagem_passaporte(
         await session.commit()
     except Exception:
         logger.exception('Erro ao salvar imagem do passaporte no banco')
-        delete_file(BUCKET, path)
+        # A falha da compensação não pode substituir o erro do commit.
+        try:
+            await asyncio.to_thread(delete_file, BUCKET, path)
+        except Exception:
+            logger.exception('Falha ao remover %s após erro no commit', path)
         raise
 
     await session.refresh(passaporte)
@@ -460,7 +480,7 @@ async def upload_imagem_passaporte(
     # quebrar o fluxo se o objeto físico já não existir).
     if key_antiga and key_antiga != path:
         try:
-            delete_file(BUCKET, key_antiga)
+            await asyncio.to_thread(delete_file, BUCKET, key_antiga)
         except Exception:
             logger.warning(
                 'Falha ao remover imagem antiga do passaporte (%s)',
