@@ -81,9 +81,11 @@ async def list_sebo(
 
     As horas somam só as etapas voadas nas posições a bordo da função
     (catálogo `funcoes_posicoes`); `pos` recorta essas posições e
-    `oper` filtra os tripulantes pela operacionalidade. Entram os
-    tripulantes ativos e os inativos com horas reais no ano filtrado,
-    nas mesmas posições que somam; `active` os distingue.
+    `oper` filtra os tripulantes pela operacionalidade. No ano corrente
+    entram os tripulantes ativos, com ou sem voo, e os inativos com horas
+    reais no ano; num ano anterior, só quem tem horas reais naquele ano.
+    As horas contam nas mesmas posições que somam; `active` distingue os
+    inativos.
 
     DSV e cartões são estado atual e só vêm no ano corrente (ou
     futuro). Num ano anterior, `data_ult_voo` é o último voo real
@@ -189,8 +191,16 @@ async def list_sebo(
             Cartao.cvi_validade,
             Cartao.ptai_validade,
         )
-        # Inativo só entra se voou no ano, com a mesma regra das horas.
-        .having(or_(Tripulante.active.is_(True), soma_ano > 0))
+        # Voar no ano usa a mesma regra das horas. No ano corrente o ativo
+        # sem voo fica (recém-chegado, afastado) e o inativo só se voou.
+        # Num ano anterior só quem voou nele: o tripulante que chegou
+        # depois não tem relação com aquele ano, e não há histórico de
+        # quem estava na unidade.
+        .having(
+            soma_ano > 0
+            if passado
+            else or_(Tripulante.active.is_(True), soma_ano > 0)
+        )
         .order_by(
             text('h_ano DESC'),
             Tripulante.id,

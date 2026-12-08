@@ -6,7 +6,8 @@ de simulador não soma horas, não conta como último voo (DSV) e não sobe
 ninguém no ranking.
 
 DSV e validade dos cartões são estado atual: só valem no ano corrente. Num
-ano anterior a resposta traz só o último voo daquele ano e as horas.
+ano anterior a resposta traz só o último voo daquele ano e as horas, e só
+lista quem voou naquele ano.
 """
 
 from datetime import date, time
@@ -198,12 +199,47 @@ async def test_ano_anterior_simulador_nao_conta_como_ultimo_voo(
     assert item['voo']['data_ult_voo'] == f'{ANO}-03-10'
 
 
+async def test_ano_anterior_so_lista_quem_voou_naquele_ano(
+    client, session, token, frota
+):
+    """Num ano anterior, o ativo sem voo real naquele ano (chegou depois,
+    ou só voou simulador) fica fora; no ano corrente, o ativo sem voo
+    continua listado com 0h."""
+    hoje = await session.scalar(select(func.current_date()))
+    voou = await _tripulante(session)
+    chegou_depois = await _tripulante(session)
+    so_sim = await _tripulante(session)
+    await _voo(session, voou, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(
+        session, chegou_depois, data=date(ANO + 1, 2, 1), arr=time(12, 30)
+    )
+    await _voo(
+        session,
+        so_sim,
+        data=date(ANO, 5, 20),
+        arr=time(12, 30),
+        simulador=True,
+    )
+    await session.commit()
+
+    ids = {i['trip_id'] for i in await _get(client, token)}
+
+    assert voou.id in ids
+    assert chegou_depois.id not in ids
+    assert so_sim.id not in ids
+
+    corrente = {i['trip_id'] for i in await _get(client, token, ano=hoje.year)}
+
+    assert {voou.id, chegou_depois.id, so_sim.id} <= corrente
+
+
 async def test_so_tripulantes_da_org_ativa(client, session, token, frota):
     """Rota sem gate (o FatBird a chama com token de tripulante sem role):
     o escopo por `Tripulante.uae` é a única barreira — o roster e os
     cartões de outra unidade não podem aparecer."""
     nosso = await _tripulante(session)
     alheio = await _tripulante(session, uae='1gt')
+    await _voo(session, nosso, data=date(ANO, 3, 10), arr=time(12, 30))
     await _voo(
         session, alheio, data=date(ANO, 3, 10), arr=time(12, 30), uae='1gt'
     )
@@ -218,15 +254,21 @@ async def test_so_tripulantes_da_org_ativa(client, session, token, frota):
 async def test_pos_filtra_horas_sem_tirar_o_tripulante(
     client, session, token, frota
 ):
-    """`pos` recorta as etapas que somam, não quem aparece: a etapa
-    voada como 1P não conta para `IN`, e o tripulante segue listado com
-    0h."""
+    """`pos` recorta as etapas que somam, não quem aparece: no ano
+    corrente a etapa voada como 1P não conta para `IN`, e o tripulante
+    ativo segue listado com 0h. Num ano anterior ele sai, porque não voou
+    naquele recorte."""
+    hoje = await session.scalar(select(func.current_date()))
     trip = await _tripulante(session)
+    await _voo(session, trip, data=date(hoje.year, 1, 1), arr=time(12, 30))
     await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
     await session.commit()
 
-    assert _horas(await _get(client, token, pos='IN'), trip) == 0
-    assert _horas(await _get(client, token, pos='1P'), trip) == 150
+    corrente = {'ano': hoje.year}
+    assert _horas(await _get(client, token, pos='IN', **corrente), trip) == 0
+    assert _horas(await _get(client, token, pos='1P', **corrente), trip) == 150
+    anterior = {i['trip_id'] for i in await _get(client, token, pos='IN')}
+    assert trip.id not in anterior
 
 
 async def test_piloto_como_o3_so_soma_quando_pedido(
@@ -257,6 +299,8 @@ async def test_oper_filtra_tripulantes(client, session, token, frota):
     operacional = await _tripulante(session, oper='op')
     instrutor = await _tripulante(session, oper='in')
     aluno = await _tripulante(session, oper='al')
+    for trip in (operacional, instrutor, aluno):
+        await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
     await session.commit()
 
     ids = {i['trip_id'] for i in await _get(client, token, oper=['in', 'al'])}
@@ -280,6 +324,7 @@ async def test_inativo_que_voou_no_ano_aparece(client, session, token, frota):
     trip.active = False
     await session.flush()
     await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(session, ativo, data=date(ANO, 4, 10), arr=time(11, 0))
     await session.commit()
 
     data = await _get(client, token)
