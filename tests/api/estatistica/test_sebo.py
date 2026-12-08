@@ -211,3 +211,86 @@ async def test_oper_invalido_responde_422(client, token, frota):
     resp = await _resposta(client, token, oper='xx')
 
     assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+async def test_inativo_que_voou_no_ano_aparece(client, session, token, frota):
+    """Inativo continua no ranking do ano em que voou, com as horas
+    reais daquele ano."""
+    trip = await _tripulante(session)
+    trip.active = False
+    await session.flush()
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await session.commit()
+
+    assert _horas(await _get(client, token), trip) == 150
+
+
+async def test_inativo_sem_voo_no_ano_nao_aparece(
+    client, session, token, frota
+):
+    """Inativo que só voou em outro ano, ou nunca voou, fica fora."""
+    outro_ano = await _tripulante(session)
+    nunca = await _tripulante(session)
+    outro_ano.active = False
+    nunca.active = False
+    await session.flush()
+    await _voo(session, outro_ano, data=date(ANO - 1, 3, 10), arr=time(12, 30))
+    await session.commit()
+
+    ids = {i['trip_id'] for i in await _get(client, token)}
+
+    assert outro_ano.id not in ids
+    assert nunca.id not in ids
+
+
+async def test_inativo_que_so_voou_simulador_nao_aparece(
+    client, session, token, frota
+):
+    """Simulador não é voo real: não traz o inativo de volta."""
+    trip = await _tripulante(session)
+    trip.active = False
+    await session.flush()
+    await _voo(
+        session, trip, data=date(ANO, 3, 10), arr=time(12, 30), simulador=True
+    )
+    await session.commit()
+
+    ids = {i['trip_id'] for i in await _get(client, token)}
+
+    assert trip.id not in ids
+
+
+async def test_inativo_que_so_voou_como_o3_aparece_so_com_pos_o3(
+    client, session, token, frota
+):
+    """ "Voou no ano" usa as mesmas posições das horas: O3 de piloto fica
+    fora por padrão e entra com `pos=O3`."""
+    trip = await _tripulante(session)
+    trip.active = False
+    await session.flush()
+    await _voo(
+        session, trip, data=date(ANO, 3, 10), arr=time(11, 0), func_bordo='O3'
+    )
+    await session.commit()
+
+    ids = {i['trip_id'] for i in await _get(client, token)}
+
+    assert trip.id not in ids
+    assert _horas(await _get(client, token, pos='O3'), trip) == 60
+
+
+async def test_inativo_que_voou_respeita_oper(client, session, token, frota):
+    """`oper` filtra também os inativos que voltaram pelas horas do ano."""
+    instrutor = await _tripulante(session, oper='in')
+    operacional = await _tripulante(session, oper='op')
+    instrutor.active = False
+    operacional.active = False
+    await session.flush()
+    await _voo(session, instrutor, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(session, operacional, data=date(ANO, 3, 11), arr=time(12, 30))
+    await session.commit()
+
+    ids = {i['trip_id'] for i in await _get(client, token, oper=['in'])}
+
+    assert instrutor.id in ids
+    assert operacional.id not in ids

@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func as sql_func
-from sqlalchemy import select, text, true
+from sqlalchemy import or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.database import get_session
@@ -81,7 +81,9 @@ async def list_sebo(
 
     As horas somam só as etapas voadas nas posições a bordo da função
     (catálogo `funcoes_posicoes`); `pos` recorta essas posições e
-    `oper` filtra os tripulantes pela operacionalidade.
+    `oper` filtra os tripulantes pela operacionalidade. Entram os
+    tripulantes ativos e os inativos com horas reais no ano filtrado,
+    nas mesmas posições que somam.
     """
     func_bordo_list = await _posicoes_da_funcao(session, func, pos)
     ref_ano = ano or date.today().year
@@ -92,12 +94,10 @@ async def list_sebo(
     # não a linha de esforço imputada — sessão sem OI também fica fora.
     nao_sim = Missao.is_simulador.is_(False)
 
-    h_ano = sql_func.coalesce(
-        sql_func.sum(Etapa.tvoo).filter(
-            (Etapa.data >= jan1) & (Etapa.data <= dec31) & nao_sim
-        ),
-        0,
-    ).label('h_ano')
+    soma_ano = sql_func.sum(Etapa.tvoo).filter(
+        (Etapa.data >= jan1) & (Etapa.data <= dec31) & nao_sim
+    )
+    h_ano = sql_func.coalesce(soma_ano, 0).label('h_ano')
 
     # DSV é estado atual, como a validade dos cartões: conta até hoje e
     # ignora o `ano`. Limitado a 31/12 do ano filtrado, um ano anterior
@@ -163,7 +163,6 @@ async def list_sebo(
             Missao.id == Etapa.missao_id,
         )
         .where(
-            Tripulante.active.is_(True),
             Tripulante.uae == active_org,
             Tripulante.func == func,
         )
@@ -183,6 +182,8 @@ async def list_sebo(
             Cartao.cvi_validade,
             Cartao.ptai_validade,
         )
+        # Inativo só entra se voou no ano, com a mesma regra das horas.
+        .having(or_(Tripulante.active.is_(True), soma_ano > 0))
         .order_by(
             text('h_ano DESC'),
             Tripulante.id,
