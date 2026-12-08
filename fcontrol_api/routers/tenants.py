@@ -204,7 +204,19 @@ async def add_tenant_projeto(
         )
 
     session.add(TenantProjeto(uae=organizacao_id, projeto=body.projeto))
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # Associação concorrente do mesmo par passa pela checagem acima.
+        # Só a unique vira 409: FK quebrada (tenant/projeto apagado no meio)
+        # não é "já associado".
+        await session.rollback()
+        if 'uq_tenant_projeto' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Projeto já associado a esta organização',
+        ) from exc
     return success_response(
         data=ProjetoOut.model_validate(projeto),
         message='Projeto associado com sucesso',

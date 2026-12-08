@@ -655,6 +655,46 @@ async def test_add_projeto_duplicado_409_sem_segunda_linha(
     assert await projetos_de(session, TEN) == ['C8']
 
 
+async def test_add_projeto_corrida_responde_409(
+    client, session, cenario, token_sistema, monkeypatch
+):
+    """Dois admins associando o mesmo par: o segundo viola a unique.
+
+    A checagem de duplicata não é atômica com o INSERT. Aqui ela é cegada
+    para o par já gravado pelo `cenario` — o mesmo estado de quando o outro
+    POST grava entre a checagem e o commit. Sem o `except IntegrityError`,
+    500. O vínculo existente tem PK própria (`id`), então o conflito já
+    chega pelo Postgres (`uq_tenant_projeto`), não pelo identity map.
+    """
+    scalar_original = session.scalar
+    cegadas = []
+
+    async def checagem_cega(stmt, *args, **kwargs):
+        if 'tenant_projetos.uae =' in str(stmt):
+            cegadas.append(stmt)
+            return None
+        return await scalar_original(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(session, 'scalar', checagem_cega)
+
+    response = await client.post(
+        f'{URL}{TEN}/projetos',
+        json={'projeto': 'C8'},
+        headers=bearer(token_sistema),
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT
+    # Não dá para conferir aqui que o vínculo original sobreviveu: o client
+    # de teste compartilha a sessão da fixture, e o rollback do handler
+    # desfaz a transação inteira do teste.
+    assert (
+        response.json()['message'] == 'Projeto já associado a esta organização'
+    )
+    # Sem isto, uma checagem reescrita escaparia do filtro e o 409 viria do
+    # caminho sequencial — verde mesmo sem o `except IntegrityError`.
+    assert cegadas
+
+
 @pytest.mark.parametrize('body', [{}, {'projeto': 'C'}, {'projeto': 'C81'}])
 async def test_add_projeto_payload_invalido_422(
     client, session, cenario, token_sistema, body
