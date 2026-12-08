@@ -40,6 +40,7 @@ class SeboTripOut(BaseModel):
     trig: str
     func: str
     oper: str
+    active: bool
     voo: SeboVoo
     cartoes: SeboCartoes
 

@@ -4,6 +4,9 @@
 (`Missao.is_simulador`), não a aeronave nem a linha de esforço. Uma sessão
 de simulador não soma horas, não conta como último voo (DSV) e não sobe
 ninguém no ranking.
+
+DSV e validade dos cartões são estado atual: só valem no ano corrente. Num
+ano anterior a resposta traz só o último voo daquele ano e as horas.
 """
 
 from datetime import date, time
@@ -12,6 +15,7 @@ from http import HTTPStatus
 import pytest
 from sqlalchemy import func, select
 
+from fcontrol_api.models.aeromedica.cartoes import CartaoSaude
 from fcontrol_api.models.estatistica.etapa import Etapa, Missao, TripEtapa
 from fcontrol_api.models.shared.aeronaves import Aeronave
 from tests.factories import TripFactory, UserFactory
@@ -107,28 +111,29 @@ async def test_simulador_nao_soma_horas_nem_conta_como_ultimo_voo(
     quem voou de verdade — mesmo com mais horas de simulador (480 min
     contra 150 reais + 300 de simulador) e com id menor, então a ordem só
     sai certa se o simulador ficar fora e `h_ano` mandar no desempate. A
-    sessão de simulador mais recente não encurta o DSV de quem voou real."""
-    so_sim = await _tripulante(session)
-    real = await _tripulante(session)
-    await _voo(session, real, data=date(ANO, 3, 10), arr=time(12, 30))
-    await _voo(
-        session, real, data=date(ANO, 5, 20), arr=time(15, 0), simulador=True
-    )
-    await _voo(
-        session, so_sim, data=date(ANO, 4, 1), arr=time(18, 0), simulador=True
-    )
-    await session.commit()
+    sessão de simulador mais recente não encurta o DSV de quem voou real.
+
+    DSV é estado atual, então consulta o ano corrente com voos até hoje
+    (etapa de data futura não conta). Em 1º de janeiro os dois voos caem
+    no mesmo dia e só a parte do ranking e das horas segue provada."""
     # `dsv` é contado pelo relógio do banco (current_date); o container da
     # api roda em UTC, então `date.today()` poderia divergir em 1 dia.
     hoje = await session.scalar(select(func.current_date()))
+    jan1 = date(hoje.year, 1, 1)
+    so_sim = await _tripulante(session)
+    real = await _tripulante(session)
+    await _voo(session, real, data=jan1, arr=time(12, 30))
+    await _voo(session, real, data=hoje, arr=time(15, 0), simulador=True)
+    await _voo(session, so_sim, data=hoje, arr=time(18, 0), simulador=True)
+    await session.commit()
 
-    data = await _get(client, token)
+    data = await _get(client, token, ano=hoje.year)
 
     por_trip = {i['trip_id']: i['voo'] for i in data}
     assert por_trip[real.id] == {
         'h_ano': 150,
-        'dsv': (hoje - date(ANO, 3, 10)).days,
-        'data_ult_voo': f'{ANO}-03-10',
+        'dsv': (hoje - jan1).days,
+        'data_ult_voo': jan1.isoformat(),
     }
     assert por_trip[so_sim.id] == {
         'h_ano': 0,
@@ -137,6 +142,60 @@ async def test_simulador_nao_soma_horas_nem_conta_como_ultimo_voo(
     }
     ranking = [i['trip_id'] for i in data]
     assert ranking.index(real.id) < ranking.index(so_sim.id)
+
+
+async def test_ano_anterior_sem_dsv_nem_cartoes(client, session, token, frota):
+    """Num ano anterior DSV e cartões ficam vazios: a validade de hoje
+    não pode aparecer como se fosse daquele ano."""
+    trip = await _tripulante(session)
+    session.add(
+        CartaoSaude(
+            user_id=trip.user_id,
+            cemal=date(ANO + 5, 1, 1),
+            tovn=None,
+            imae=None,
+            prontuario=None,
+        )
+    )
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await session.commit()
+
+    item = {i['trip_id']: i for i in await _get(client, token)}[trip.id]
+
+    assert item['voo']['dsv'] is None
+    assert set(item['cartoes'].values()) == {None}
+
+
+async def test_ano_anterior_ultimo_voo_e_o_daquele_ano(
+    client, session, token, frota
+):
+    """O último voo de um ano anterior é o último dentro dele, mesmo
+    havendo voo mais recente em ano posterior."""
+    trip = await _tripulante(session)
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(session, trip, data=date(ANO, 11, 20), arr=time(12, 30))
+    await _voo(session, trip, data=date(ANO + 1, 2, 1), arr=time(12, 30))
+    await session.commit()
+
+    item = {i['trip_id']: i for i in await _get(client, token)}[trip.id]
+
+    assert item['voo']['data_ult_voo'] == f'{ANO}-11-20'
+
+
+async def test_ano_anterior_simulador_nao_conta_como_ultimo_voo(
+    client, session, token, frota
+):
+    """Sessão de simulador mais recente no ano não vira o último voo."""
+    trip = await _tripulante(session)
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(
+        session, trip, data=date(ANO, 5, 20), arr=time(15, 0), simulador=True
+    )
+    await session.commit()
+
+    item = {i['trip_id']: i for i in await _get(client, token)}[trip.id]
+
+    assert item['voo']['data_ult_voo'] == f'{ANO}-03-10'
 
 
 async def test_so_tripulantes_da_org_ativa(client, session, token, frota):
@@ -215,14 +274,20 @@ async def test_oper_invalido_responde_422(client, token, frota):
 
 async def test_inativo_que_voou_no_ano_aparece(client, session, token, frota):
     """Inativo continua no ranking do ano em que voou, com as horas
-    reais daquele ano."""
+    reais daquele ano e marcado como inativo para a tela distingui-lo."""
     trip = await _tripulante(session)
+    ativo = await _tripulante(session)
     trip.active = False
     await session.flush()
     await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
     await session.commit()
 
-    assert _horas(await _get(client, token), trip) == 150
+    data = await _get(client, token)
+
+    assert _horas(data, trip) == 150
+    por_trip = {i['trip_id']: i['active'] for i in data}
+    assert por_trip[trip.id] is False
+    assert por_trip[ativo.id] is True
 
 
 async def test_inativo_sem_voo_no_ano_nao_aparece(
