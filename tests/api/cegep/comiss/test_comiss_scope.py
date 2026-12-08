@@ -51,6 +51,13 @@ async def test_delete_cross_org_404(client, comiss_1gt, token):
     assert resp.status_code == HTTPStatus.NOT_FOUND
 
 
+async def test_delete_preview_cross_org_404(client, comiss_1gt, token):
+    resp = await client.delete(
+        f'{URL}{comiss_1gt.id}?preview=true', headers=_auth(token)
+    )
+    assert resp.status_code == HTTPStatus.NOT_FOUND
+
+
 async def test_org_1gt_enxerga_o_proprio_comiss(
     client, session, users, comiss_1gt, make_org_token
 ):

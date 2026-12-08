@@ -154,6 +154,9 @@ class ComissMissaoPreview(BaseModel):
     desc: str
     afast: datetime
     regres: datetime
+    # Ids dos OUTROS comissionamentos fechados que recusariam a exclusão
+    # (E8) por esta missão; vazio = ela não impede.
+    bloqueada_por: list[int] = []
 
 
 class ComissDeletePreview(BaseModel):

@@ -15,6 +15,7 @@ from fcontrol_api.models.cegep.comiss import Comissionamento
 from fcontrol_api.models.cegep.custos import CustoHistorico
 from fcontrol_api.models.cegep.diarias import DiariaValor
 from fcontrol_api.models.shared.users import User
+from fcontrol_api.routers.cegep import comiss as comiss_router
 from fcontrol_api.routers.cegep.comiss import (
     create_cmto,
     delete_cmto,
@@ -980,6 +981,350 @@ async def test_delete_combinacao_compartilhada_nao_recalcula_congelada(
     ) == (historico_antes)
     await session.refresh(b)
     assert b.cache_calc == LEGADO
+
+
+async def test_delete_previa_antecipa_409_de_missao_congelada(
+    client, session, users, token
+):
+    u, other = users
+    m = await mission(session, [(u, 'cb', 'c'), (other, 'cp', 'c')])
+    a = await commission(session, u)
+    b = await commission(session, other, status='fechado')
+    b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid, bid, mid = a.id, b.id, m.id
+    esperado_409 = (
+        f'Missão {m.tipo_doc} {m.n_doc} vinculada ao comissionamento '
+        f'fechado ({bid}); reabra-o para excluir este comissionamento.'
+    )
+    session.expire_all()
+
+    r = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+
+    assert r.status_code == 200, r.text
+    corpo_r = r.json()
+    assert corpo_r['status'] == 'warning'
+    assert corpo_r['message'] == (
+        'Este comissionamento possui 1 missão(ões) vinculada(s). '
+        f'A exclusão será recusada enquanto o(s) comissionamento(s) '
+        f'fechado(s) ({bid}) não for(em) reaberto(s).'
+    )
+    (missao,) = corpo_r['data']['missoes']
+    assert missao['id'] == mid
+    assert missao['bloqueada_por'] == [bid]
+    assert await session.get(Comissionamento, aid) is not None
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 409, r.text
+    assert r.json()['message'] == esperado_409
+
+
+async def test_delete_previa_marca_so_as_missoes_que_bloqueiam(
+    client, session, users, token
+):
+    """A prévia concorda com o 409 seguinte: cita as mesmas missões."""
+    u, other = users
+    exclusiva = await mission(session, [(u, 'cb', 'c'), (other, 'cp', 'c')])
+    compartilhada = await mission(
+        session,
+        [(u, 'cp', 'c'), (other, 'cp', 'c')],
+        ini=date(2026, 10, 15),
+    )
+    livre = await mission(session, [(u, 'cp', 'c')], ini=date(2026, 10, 20))
+    a = await commission(session, u)
+    b = await commission(session, other, status='fechado')
+    b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid, bid = a.id, b.id
+    ids = (exclusiva.id, compartilhada.id, livre.id)
+    # `livre` não é congelada: só as duas primeiras têm o outro como
+    # participante.
+    esperado_409 = (
+        f'Missão {exclusiva.tipo_doc} {exclusiva.n_doc} vinculada ao '
+        f'comissionamento fechado ({bid}); reabra-o para excluir este '
+        'comissionamento.'
+    )
+    session.expire_all()
+
+    r = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+
+    assert r.status_code == 200, r.text
+    assert r.json()['message'] == (
+        'Este comissionamento possui 3 missão(ões) vinculada(s). '
+        'A exclusão será recusada enquanto o(s) comissionamento(s) '
+        f'fechado(s) ({bid}) não for(em) reaberto(s).'
+    )
+    marcadas = {
+        m['id']: m['bloqueada_por'] for m in r.json()['data']['missoes']
+    }
+    assert set(marcadas) == set(ids)
+    assert marcadas[exclusiva.id] == [bid]
+    assert marcadas[compartilhada.id] == []
+    assert marcadas[livre.id] == []
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 409, r.text
+    assert r.json()['message'] == esperado_409
+    assert await session.get(Comissionamento, aid) is not None
+
+
+async def test_delete_previa_dois_fechados_bloqueando_a_mesma_missao(
+    client, session, users, token
+):
+    """Dois fechados congelam a mesma missão: a prévia lista os dois, em
+    ordem, e o 409 seguinte devolve a mesma lista."""
+    u, other = users
+    terceiro = UserFactory()
+    session.add(terceiro)
+    await session.flush()
+    m = await mission(
+        session,
+        [(u, 'cb', 'c'), (other, 'cp', 'c'), (terceiro, 'cp', 'c')],
+    )
+    a = await commission(session, u)
+    b1 = await commission(session, other, status='fechado')
+    b2 = await commission(session, terceiro, status='fechado')
+    for b in (b1, b2):
+        b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid, mid = a.id, m.id
+    fechados = sorted([b1.id, b2.id])
+    ids = ', '.join(str(c) for c in fechados)
+    session.expire_all()
+
+    r = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+
+    assert r.status_code == 200, r.text
+    corpo_r = r.json()
+    assert corpo_r['status'] == 'warning'
+    assert corpo_r['message'] == (
+        'Este comissionamento possui 1 missão(ões) vinculada(s). '
+        'A exclusão será recusada enquanto o(s) comissionamento(s) '
+        f'fechado(s) ({ids}) não for(em) reaberto(s).'
+    )
+    (missao,) = corpo_r['data']['missoes']
+    assert missao['id'] == mid
+    assert missao['bloqueada_por'] == fechados
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 409, r.text
+    m = await reload_mission(session, mid)
+    assert r.json()['message'] == (
+        f'Missão {m.tipo_doc} {m.n_doc} vinculada ao comissionamento '
+        f'fechado ({ids}); reabra-o para excluir este comissionamento.'
+    )
+    assert await session.get(Comissionamento, aid) is not None
+
+
+async def test_delete_previa_e_leitura_pura(
+    client, session, users, token, monkeypatch
+):
+    """A prévia não toma lock nem escreve: nenhum `bloquear_*`, o
+    comissionamento e os participantes seguem iguais e o histórico de custo
+    não ganha linha."""
+    u, other = users
+    m = await mission(session, [(u, 'cb', 'c'), (other, 'cp', 'c')])
+    a = await commission(session, u)
+    b = await commission(session, other, status='fechado')
+    b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid, bid, mid = a.id, b.id, m.id
+    participantes = sorted((uf.user_id, uf.sit, uf.p_g) for uf in m.users)
+    custos = deepcopy(m.custos)
+    historico_antes = await session.scalar(
+        select(func.count()).select_from(CustoHistorico)
+    )
+    session.expire_all()
+
+    chamadas = {'bloquear_missoes': 0, 'bloquear_comissionamentos': 0}
+
+    def espionar(nome, real):
+        async def espiao(*args, **kwargs):
+            chamadas[nome] += 1
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(comiss_router, nome, espiao)
+
+    espionar('bloquear_missoes', comiss_router.bloquear_missoes)
+    espionar(
+        'bloquear_comissionamentos', comiss_router.bloquear_comissionamentos
+    )
+
+    r = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+
+    assert r.status_code == 200, r.text
+    assert r.json()['data']['missoes'][0]['bloqueada_por'] == [bid]
+    assert chamadas == {
+        'bloquear_missoes': 0,
+        'bloquear_comissionamentos': 0,
+    }
+    assert await session.get(Comissionamento, aid) is not None
+    m = await reload_mission(session, mid)
+    assert (
+        sorted((uf.user_id, uf.sit, uf.p_g) for uf in m.users) == participantes
+    )
+    assert m.custos == custos
+    assert await session.scalar(
+        select(func.count()).select_from(CustoHistorico)
+    ) == (historico_antes)
+
+    # Controle: o espião enxerga o caminho confirmado.
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 409, r.text
+    assert chamadas['bloquear_missoes'] >= 1
+
+
+async def test_delete_previa_combinacao_compartilhada_nao_bloqueia(
+    client, session, users, token
+):
+    u, other = users
+    await mission(session, [(u, 'cp', 'c'), (other, 'cp', 'c')])
+    a = await commission(session, u)
+    b = await commission(session, other, status='fechado')
+    b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid = a.id
+    session.expire_all()
+
+    r = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+
+    assert r.status_code == 200, r.text
+    assert r.json()['status'] == 'warning'
+    assert r.json()['message'] == (
+        'Este comissionamento possui 1 missão(ões) vinculada(s). '
+        'Confirme para prosseguir com a exclusão.'
+    )
+    assert r.json()['data']['missoes'][0]['bloqueada_por'] == []
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 200, r.text
+    assert await session.get(Comissionamento, aid) is None
+
+
+async def test_delete_previa_sem_congelamento_mantem_mensagem(
+    client, session, users, token
+):
+    u, other = users
+    m = await mission(session, [(u, 'cb', 'c'), (other, 'cp', 'c')])
+    a = await commission(session, u)
+    await session.flush()
+    aid, mid = a.id, m.id
+    session.expire_all()
+
+    r = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+
+    assert r.status_code == 200, r.text
+    corpo_r = r.json()
+    assert corpo_r['status'] == 'warning'
+    assert corpo_r['message'] == (
+        'Este comissionamento possui 1 missão(ões) vinculada(s). '
+        'Confirme para prosseguir com a exclusão.'
+    )
+    assert corpo_r['data']['missoes_count'] == 1
+    assert corpo_r['data']['missoes'][0]['id'] == mid
+    assert corpo_r['data']['missoes'][0]['bloqueada_por'] == []
+
+
+def espionar_locks(monkeypatch):
+    chamadas = {'bloquear_missoes': 0, 'bloquear_comissionamentos': 0}
+
+    def espionar(nome, real):
+        async def espiao(*args, **kwargs):
+            chamadas[nome] += 1
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(comiss_router, nome, espiao)
+
+    espionar('bloquear_missoes', comiss_router.bloquear_missoes)
+    espionar(
+        'bloquear_comissionamentos', comiss_router.bloquear_comissionamentos
+    )
+    return chamadas
+
+
+async def test_delete_preview_sem_missoes_nao_exclui_nem_bloqueia(
+    client, session, users, token, monkeypatch
+):
+    u, _ = users
+    a = await commission(session, u)
+    await session.flush()
+    aid = a.id
+    session.expire_all()
+    chamadas = espionar_locks(monkeypatch)
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?preview=true', headers=auth(token)
+    )
+
+    assert r.status_code == 200, r.text
+    corpo_r = r.json()
+    assert corpo_r['status'] == 'success'
+    assert corpo_r['data'] == {'missoes_count': 0, 'missoes': []}
+    assert corpo_r['message'] == (
+        'Este comissionamento não possui missões vinculadas.'
+    )
+    assert chamadas == {'bloquear_missoes': 0, 'bloquear_comissionamentos': 0}
+    assert await session.get(Comissionamento, aid) is not None
+
+
+async def test_delete_preview_com_missoes_igual_a_previa_sem_confirm(
+    client, session, users, token, monkeypatch
+):
+    u, other = users
+    await mission(session, [(u, 'cb', 'c'), (other, 'cp', 'c')])
+    a = await commission(session, u)
+    b = await commission(session, other, status='fechado')
+    b.cache_calc = deepcopy(LEGADO)
+    await session.flush()
+    aid, bid = a.id, b.id
+    session.expire_all()
+    chamadas = espionar_locks(monkeypatch)
+
+    esperada = await client.delete(f'/cegep/comiss/{aid}', headers=auth(token))
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?preview=true', headers=auth(token)
+    )
+
+    assert r.status_code == esperada.status_code == 200, r.text
+    for campo in ('status', 'data', 'message'):
+        assert r.json()[campo] == esperada.json()[campo]
+    assert r.json()['status'] == 'warning'
+    assert r.json()['data']['missoes'][0]['bloqueada_por'] == [bid]
+    assert chamadas == {'bloquear_missoes': 0, 'bloquear_comissionamentos': 0}
+    assert await session.get(Comissionamento, aid) is not None
+
+
+async def test_delete_preview_e_confirm_juntos_400(
+    client, session, users, token
+):
+    u, _ = users
+    a = await commission(session, u)
+    await session.flush()
+    aid = a.id
+    session.expire_all()
+
+    r = await client.delete(
+        f'/cegep/comiss/{aid}?preview=true&confirm=true', headers=auth(token)
+    )
+
+    assert r.status_code == 400, r.text
+    assert r.json()['message'] == 'Use preview ou confirm, não os dois.'
+    assert await session.get(Comissionamento, aid) is not None
 
 
 async def test_create_fechado_concorrente_com_exclusao_de_missao(session):

@@ -854,6 +854,47 @@ async def update_cmto(
     )
 
 
+async def _missoes_bloqueadas(
+    comiss_id: int,
+    registros: list,
+    missoes_carregadas: dict[int, FragMis],
+    session: AsyncSession,
+) -> tuple[dict[int, list[int]], dict[int, list[int]]]:
+    """Missões que impedem a exclusão do comissionamento (E8).
+
+    Devolve `(congeladas, bloqueadas)`, ambos `{missao_id: ids dos OUTROS
+    comissionamentos fechados que a mantêm congelada}`: `congeladas` traz
+    toda missão congelada por outro; `bloqueadas`, só as que recusam a
+    exclusão. Excluir o militar muda o hash da missão se ninguém
+    mais dela tem o mesmo (p_g, 'c'): nesse caso a exclusão é recusada.
+    Combinação compartilhada: o hash não muda e a missão não bloqueia.
+    Leitura pura, sem locks; `missoes_carregadas` precisa ter `users`.
+    A prévia agrega a mensagem de propósito (o front lê `bloqueada_por`,
+    não o texto); o 409 lista uma linha por missão.
+    """
+    congeladas = {
+        frag_id: outros
+        for frag_id, ids in (
+            await missoes_congeladas(
+                list({missao.id for missao, _ in registros}), session
+            )
+        ).items()
+        if (outros := [c for c in ids if c != comiss_id])
+    }
+    bloqueadas: dict[int, list[int]] = {}
+    for missao, user_frag in registros:
+        if missao.id not in congeladas:
+            continue
+        outros_c = [
+            u
+            for u in missoes_carregadas[missao.id].users
+            if u.id != user_frag.id and u.sit == 'c' and u.p_g == user_frag.p_g
+        ]
+        if not outros_c:
+            bloqueadas[missao.id] = congeladas[missao.id]
+    return congeladas, bloqueadas
+
+
 @router.delete(
     '/{comiss_id}',
     response_model=ApiResponse[ComissDeletePreview | None],
@@ -865,7 +906,15 @@ async def delete_cmto(
     active_org: ActiveOrg,
     current_user: CurrentUser,
     confirm: bool = False,
+    preview: bool = False,
 ):
+    # Antes de qualquer leitura ou escrita: os dois modos se excluem.
+    if preview and confirm:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Use preview ou confirm, não os dois.',
+        )
+
     db_comiss = await session.scalar(
         select(Comissionamento).where(
             Comissionamento.id == comiss_id,
@@ -901,6 +950,14 @@ async def delete_cmto(
     )
     registros = result.all()
 
+    # Só-prévia sem missões: nunca exclui nem toma lock.
+    if preview and not registros:
+        return ApiResponse(
+            status=ResponseStatus.SUCCESS,
+            data=ComissDeletePreview(missoes_count=0, missoes=[]),
+            message='Este comissionamento não possui missões vinculadas.',
+        )
+
     # Sem missoes → deleta direto (+ limpa logs)
     if not registros:
         await bloquear_comissionamentos([comiss_id], session)
@@ -928,8 +985,23 @@ async def delete_cmto(
         await session.commit()
         return success_response(message='Comissionamento deletado com sucesso')
 
-    # Com missoes, sem confirmacao → preview
-    if not confirm:
+    # Com missoes, sem confirmacao (ou só-prévia) → preview
+    if preview or not confirm:
+        # Mesma regra do 409 da confirmação, só leitura (sem locks).
+        missoes_previa = {
+            m.id: m
+            for m in (
+                await session.scalars(
+                    select(FragMis)
+                    .options(selectinload(FragMis.users))
+                    .where(FragMis.id.in_({mis.id for mis, _ in registros}))
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        }
+        _, bloqueadas = await _missoes_bloqueadas(
+            comiss_id, registros, missoes_previa, session
+        )
         missoes_preview = [
             ComissMissaoPreview(
                 id=missao.id,
@@ -938,9 +1010,24 @@ async def delete_cmto(
                 desc=missao.desc,
                 afast=missao.afast,
                 regres=missao.regres,
+                bloqueada_por=bloqueadas.get(missao.id, []),
             )
             for missao, _ in registros
         ]
+        mensagem = (
+            f'Este comissionamento possui '
+            f'{len(missoes_preview)} missão(ões) '
+            f'vinculada(s). '
+        )
+        if bloqueadas:
+            fechados = sorted({c for ids in bloqueadas.values() for c in ids})
+            mensagem += (
+                'A exclusão será recusada enquanto o(s) comissionamento(s) '
+                f'fechado(s) ({", ".join(str(c) for c in fechados)}) '
+                'não for(em) reaberto(s).'
+            )
+        else:
+            mensagem += 'Confirme para prosseguir com a exclusão.'
 
         return ApiResponse(
             status=ResponseStatus.WARNING,
@@ -948,12 +1035,7 @@ async def delete_cmto(
                 missoes_count=len(missoes_preview),
                 missoes=missoes_preview,
             ),
-            message=(
-                f'Este comissionamento possui '
-                f'{len(missoes_preview)} missão(ões) '
-                f'vinculada(s). Confirme para prosseguir '
-                f'com a exclusão.'
-            ),
+            message=mensagem,
         )
 
     # Com confirmacao → cascade delete + limpa logs
@@ -1060,28 +1142,14 @@ async def delete_cmto(
         )
 
     # Missão congelada por OUTRO comissionamento fechado não pode mudar
-    # (E8). Excluir este militar muda o hash dela se ninguém mais da missão
-    # tem o mesmo (p_g, 'c'): nesse caso a exclusão é recusada, sem apagar
-    # nada. Combinação compartilhada: o hash não muda e a missão segue
-    # como está, sem recálculo.
-    congeladas = {
-        frag_id: outros
-        for frag_id, ids in (
-            await missoes_congeladas(list(frag_ids_registro), session)
-        ).items()
-        if (outros := [c for c in ids if c != comiss_id])
-    }
+    # (E8): ver `_missoes_bloqueadas`.
+    congeladas, bloqueadas = await _missoes_bloqueadas(
+        comiss_id, registros, missoes_carregadas, session
+    )
     bloqueios = []
-    for missao, user_frag in registros:
-        if missao.id not in congeladas:
-            continue
-        outros_c = [
-            u
-            for u in missoes_carregadas[missao.id].users
-            if u.id != user_frag.id and u.sit == 'c' and u.p_g == user_frag.p_g
-        ]
-        if not outros_c:
-            ids = ', '.join(str(c) for c in congeladas[missao.id])
+    for missao, _ in registros:
+        if missao.id in bloqueadas:
+            ids = ', '.join(str(c) for c in bloqueadas[missao.id])
             bloqueios.append(
                 f'Missão {missao.tipo_doc} {missao.n_doc} vinculada ao '
                 f'comissionamento fechado ({ids}); reabra-o para excluir '
