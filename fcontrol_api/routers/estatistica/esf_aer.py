@@ -47,11 +47,12 @@ def _meses_kwargs(meses: list[int]) -> dict[str, int]:
     return {f'm{i + 1}': meses[i] for i in range(12)}
 
 
+# Sem gate de propósito (só login): catálogo global de nomes lido por telas
+# fora do ESFAER (filtro e editor de Etapas, Simulador).
 @router.get(
     '/list',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[EsfAerItem]],
-    dependencies=[ViewEsfAer],
 )
 async def list_esf_aer_items(session: Session):
     """Lista todos os itens de Esforco Aereo para selects."""

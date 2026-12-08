@@ -6,7 +6,8 @@ abaixo travam o buraco — sem eles a regressão volta silenciosa, porque o
 sintoma (a tela some) só aparece para quem NÃO é admin.
 
 `sebo` e o simulador seguem sem gate de propósito: o FatBird os consome com
-token de tripulante, que não tem role nenhuma.
+token de tripulante, que não tem role nenhuma. `esfaer/list` também: é o
+catálogo global de nomes lido por Etapas e pelo Simulador, fora do ESFAER.
 """
 
 from http import HTTPStatus
@@ -34,6 +35,7 @@ def _auth(token):
         ('put', '/estatistica/missao/1'),
         ('delete', '/estatistica/missao/1'),
         ('get', '/estatistica/esfaer/'),
+        ('get', '/estatistica/esfaer/historico?ano_ref=2026'),
         ('put', '/estatistica/esfaer/'),
         (
             'get',
@@ -58,6 +60,7 @@ async def test_sem_permissao_403(client, token_sem_perm, metodo, url):
         '/estatistica/etapas/',
         '/estatistica/missao/1',
         '/estatistica/esfaer/',
+        '/estatistica/esfaer/list',
         '/estatistica/relatorios-voo/?data_ini=2026-09-01&data_fim=2026-09-30',
         '/estatistica/horas-anv/?ano_ref=2026',
     ],
@@ -65,6 +68,14 @@ async def test_sem_permissao_403(client, token_sem_perm, metodo, url):
 async def test_sem_token_401(client, url):
     resp = await client.get(url)
     assert resp.status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_esfaer_list_leitura_livre(client, token_sem_perm):
+    """Sem gate de propósito: catálogo lido por Etapas e Simulador."""
+    resp = await client.get(
+        '/estatistica/esfaer/list', headers=_auth(token_sem_perm)
+    )
+    assert resp.status_code == HTTPStatus.OK
 
 
 # `TipoMissao` é tabela global: a escrita é do admin de sistema, e nem o
