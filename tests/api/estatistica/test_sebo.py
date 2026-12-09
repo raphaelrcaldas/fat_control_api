@@ -147,7 +147,10 @@ async def test_simulador_nao_soma_horas_nem_conta_como_ultimo_voo(
 
 async def test_ano_anterior_sem_dsv_nem_cartoes(client, session, token, frota):
     """Num ano anterior DSV e cartões ficam vazios: a validade de hoje
-    não pode aparecer como se fosse daquele ano."""
+    não pode aparecer como se fosse daquele ano. No ano corrente o mesmo
+    tripulante (ativo, listado mesmo com 0h) traz o cartão — prova que o
+    vazio vem do ano, não de um join perdido."""
+    hoje = await session.scalar(select(func.current_date()))
     trip = await _tripulante(session)
     session.add(
         CartaoSaude(
@@ -165,6 +168,11 @@ async def test_ano_anterior_sem_dsv_nem_cartoes(client, session, token, frota):
 
     assert item['voo']['dsv'] is None
     assert set(item['cartoes'].values()) == {None}
+
+    corrente = await _get(client, token, ano=hoje.year)
+    item = {i['trip_id']: i for i in corrente}[trip.id]
+
+    assert item['cartoes']['cemal'] == f'{ANO + 5}-01-01'
 
 
 async def test_ano_anterior_ultimo_voo_e_o_daquele_ano(
@@ -335,39 +343,63 @@ async def test_inativo_que_voou_no_ano_aparece(client, session, token, frota):
     assert por_trip[ativo.id] is True
 
 
+async def test_inativo_que_voou_no_ano_corrente_aparece(
+    client, session, token, frota
+):
+    """No ano corrente o filtro não é "voou", é "ativo ou voou": o inativo
+    com voo real no ano entra, com as horas e `active: false`, ao lado do
+    ativo. Se a regra virar só "ativo", ele some."""
+    hoje = await session.scalar(select(func.current_date()))
+    jan1 = date(hoje.year, 1, 1)
+    trip = await _tripulante(session)
+    ativo = await _tripulante(session)
+    trip.active = False
+    await session.flush()
+    await _voo(session, trip, data=jan1, arr=time(12, 30))
+    await _voo(session, ativo, data=jan1, arr=time(11, 0))
+    await session.commit()
+
+    data = await _get(client, token, ano=hoje.year)
+
+    assert _horas(data, trip) == 150
+    por_trip = {i['trip_id']: i['active'] for i in data}
+    assert por_trip[trip.id] is False
+    assert por_trip[ativo.id] is True
+
+
 async def test_inativo_sem_voo_no_ano_nao_aparece(
     client, session, token, frota
 ):
-    """Inativo que só voou em outro ano, ou nunca voou, fica fora."""
+    """Inativo que só voou em outro ano, nunca voou ou só voou simulador
+    fica fora, enquanto o ativo sem voo segue listado com 0h.
+
+    Consulta o ano corrente de propósito: num ano anterior ninguém sem voo
+    aparece, ativo ou inativo, e o caso não distinguiria o inativo. Só no
+    ano corrente, onde o ativo entra com 0h, a ausência prova a regra."""
+    hoje = await session.scalar(select(func.current_date()))
     outro_ano = await _tripulante(session)
     nunca = await _tripulante(session)
-    outro_ano.active = False
-    nunca.active = False
+    so_sim = await _tripulante(session)
+    ativo_sem_voo = await _tripulante(session)
+    for trip in (outro_ano, nunca, so_sim):
+        trip.active = False
     await session.flush()
-    await _voo(session, outro_ano, data=date(ANO - 1, 3, 10), arr=time(12, 30))
-    await session.commit()
-
-    ids = {i['trip_id'] for i in await _get(client, token)}
-
-    assert outro_ano.id not in ids
-    assert nunca.id not in ids
-
-
-async def test_inativo_que_so_voou_simulador_nao_aparece(
-    client, session, token, frota
-):
-    """Simulador não é voo real: não traz o inativo de volta."""
-    trip = await _tripulante(session)
-    trip.active = False
-    await session.flush()
+    await _voo(session, outro_ano, data=date(ANO, 3, 10), arr=time(12, 30))
     await _voo(
-        session, trip, data=date(ANO, 3, 10), arr=time(12, 30), simulador=True
+        session,
+        so_sim,
+        data=date(hoje.year, 1, 1),
+        arr=time(12, 30),
+        simulador=True,
     )
     await session.commit()
 
-    ids = {i['trip_id'] for i in await _get(client, token)}
+    ids = {i['trip_id'] for i in await _get(client, token, ano=hoje.year)}
 
-    assert trip.id not in ids
+    assert ativo_sem_voo.id in ids
+    assert outro_ano.id not in ids
+    assert nunca.id not in ids
+    assert so_sim.id not in ids
 
 
 async def test_inativo_que_so_voou_como_o3_aparece_so_com_pos_o3(
@@ -387,6 +419,31 @@ async def test_inativo_que_so_voou_como_o3_aparece_so_com_pos_o3(
 
     assert trip.id not in ids
     assert _horas(await _get(client, token, pos='O3'), trip) == 60
+
+
+async def test_inativo_que_so_voou_como_o3_no_ano_corrente(
+    client, session, token, frota
+):
+    """No ano corrente, o inativo cujo único voo foi como O3 fica fora por
+    padrão e entra com `pos=O3`, com as horas dessa posição."""
+    hoje = await session.scalar(select(func.current_date()))
+    trip = await _tripulante(session)
+    trip.active = False
+    await session.flush()
+    await _voo(
+        session,
+        trip,
+        data=date(hoje.year, 1, 1),
+        arr=time(11, 0),
+        func_bordo='O3',
+    )
+    await session.commit()
+
+    corrente = {'ano': hoje.year}
+    ids = {i['trip_id'] for i in await _get(client, token, **corrente)}
+
+    assert trip.id not in ids
+    assert _horas(await _get(client, token, pos='O3', **corrente), trip) == 60
 
 
 async def test_inativo_que_voou_respeita_oper(client, session, token, frota):

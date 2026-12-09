@@ -84,7 +84,7 @@ async def list_sebo(
     `oper` filtra os tripulantes pela operacionalidade. No ano corrente
     entram os tripulantes ativos, com ou sem voo, e os inativos com horas
     reais no ano; num ano anterior, só quem tem horas reais naquele ano.
-    As horas contam nas mesmas posições que somam; `active` distingue os
+    Voar no ano usa as mesmas posições das horas; `active` distingue os
     inativos.
 
     DSV e cartões são estado atual e só vêm no ano corrente (ou num ano
