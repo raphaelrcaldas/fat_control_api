@@ -87,9 +87,9 @@ async def list_sebo(
     As horas contam nas mesmas posições que somam; `active` distingue os
     inativos.
 
-    DSV e cartões são estado atual e só vêm no ano corrente (ou
-    futuro). Num ano anterior, `data_ult_voo` é o último voo real
-    dentro daquele ano, e `dsv` e os cartões vêm vazios.
+    DSV e cartões são estado atual e só vêm no ano corrente (ou num ano
+    futuro, que não tem horas). Num ano anterior, `data_ult_voo` é o
+    último voo real dentro daquele ano, e `dsv` e os cartões vêm vazios.
     """
     func_bordo_list = await _posicoes_da_funcao(session, func, pos)
     ref_ano = ano or date.today().year
@@ -105,13 +105,12 @@ async def list_sebo(
     h_ano = sql_func.coalesce(soma_ano, 0).label('h_ano')
 
     # DSV é estado atual, como a validade dos cartões: no ano corrente
-    # conta até hoje e ignora o `ano`. Num ano anterior, DSV e validade de
-    # hoje não descrevem aquele ano: fica só o último voo dentro dele.
+    # conta o último voo real e ignora o `ano` (etapa futura não existe:
+    # o cadastro recusa). Num ano anterior, DSV e validade de hoje não
+    # descrevem aquele ano: fica só o último voo dentro dele.
     passado = ref_ano < date.today().year
     hoje = sql_func.current_date()
-    ult_voo = sql_func.max(Etapa.data).filter(
-        no_ano if passado else (Etapa.data <= hoje) & nao_sim
-    )
+    ult_voo = sql_func.max(Etapa.data).filter(no_ano if passado else nao_sim)
     dsv = (hoje - ult_voo).label('dsv')
     data_ult_voo = ult_voo.label('data_ult_voo')
 

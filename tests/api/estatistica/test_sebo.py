@@ -114,9 +114,9 @@ async def test_simulador_nao_soma_horas_nem_conta_como_ultimo_voo(
     sai certa se o simulador ficar fora e `h_ano` mandar no desempate. A
     sessão de simulador mais recente não encurta o DSV de quem voou real.
 
-    DSV é estado atual, então consulta o ano corrente com voos até hoje
-    (etapa de data futura não conta). Em 1º de janeiro os dois voos caem
-    no mesmo dia e só a parte do ranking e das horas segue provada."""
+    DSV é estado atual, então consulta o ano corrente com voos até hoje.
+    Em 1º de janeiro os dois voos caem no mesmo dia e só a parte do
+    ranking e das horas segue provada."""
     # `dsv` é contado pelo relógio do banco (current_date); o container da
     # api roda em UTC, então `date.today()` poderia divergir em 1 dia.
     hoje = await session.scalar(select(func.current_date()))

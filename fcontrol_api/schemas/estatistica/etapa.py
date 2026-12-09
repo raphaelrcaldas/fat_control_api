@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import UTC, date, datetime, time
 from typing import Annotated, Literal, Self
 
 from fastapi import Body
@@ -10,27 +10,35 @@ from pydantic import (
     model_validator,
 )
 
-# Janela plausivel para a data de uma etapa. O piso acompanha o resto da
-# estatistica, que ja trata 2020 como inicio (`AnoRef = Query(ge=2020)` em
-# indicadores e esf_aer; `ck_alocado_anoref_min` no banco). O teto deixa
-# folga de um ano para planejamento lancar sessao futura.
+# Janela da data de uma etapa: de 2020 ate hoje no dia UTC.
 #
-# Sem isto o backend aceitava qualquer ano de 4 digitos. Um erro de
-# digitacao gravou uma etapa no ano 0006: ela some dos paineis (o
-# `ge=2020` impede consultar o ano) mas continua existindo e entrando na
-# listagem por janela de data — dado fantasma que ninguem audita. O
-# `min`/`max` do `<input type="date">` fecha so a porta do navegador.
+# Etapa registra voo que ja aconteceu: data futura nao existe por regra de
+# negocio (decisao de 2026-12-09) — somaria horas nao voadas nos paineis.
+# Data e horarios da etapa sao Zulu: o teto e o dia UTC, nao o de Brasilia.
+# Com o dia local, um voo que pousa depois das 21h (ja com data Zulu do dia
+# seguinte) seria recusado ate a meia-noite local.
+# O piso acompanha o resto da estatistica, que ja trata 2020 como inicio
+# (`AnoRef = Query(ge=2020)` em indicadores e esf_aer;
+# `ck_alocado_anoref_min` no banco). Sem ele, um erro de digitacao gravou
+# uma etapa no ano 0006: ela some dos paineis mas continua na listagem por
+# janela de data — dado fantasma que ninguem audita. O `min`/`max` do
+# `<input type="date">` fecha so a porta do navegador.
 ETAPA_ANO_MIN = 2020
-ETAPA_ANO_TETO_FOLGA = 1
 
 
-def validar_ano_etapa(valor: date) -> date:
-    """Rejeita data fora da janela plausivel de operacao."""
-    ano_max = date.today().year + ETAPA_ANO_TETO_FOLGA
-    if valor.year < ETAPA_ANO_MIN or valor.year > ano_max:
+def validar_data_etapa(valor: date) -> date:
+    """Rejeita ano anterior a 2020 e data posterior a hoje (dia UTC)."""
+    if valor.year < ETAPA_ANO_MIN:
         msg = (
-            f'Data fora do intervalo esperado: o ano deve estar entre '
-            f'{ETAPA_ANO_MIN} e {ano_max} (recebido {valor.year}).'
+            f'Data fora do intervalo esperado: o ano deve ser a partir de '
+            f'{ETAPA_ANO_MIN} (recebido {valor.year}).'
+        )
+        raise ValueError(msg)
+    hoje = datetime.now(UTC).date()
+    if valor > hoje:
+        msg = (
+            'A data da etapa não pode ser posterior a hoje '
+            f'({hoje.strftime("%d/%m/%Y")}).'
         )
         raise ValueError(msg)
     return valor
@@ -60,7 +68,7 @@ class EtapaBase(BaseModel):
     @field_validator('data')
     @classmethod
     def validate_data(cls, v: date) -> date:
-        return validar_ano_etapa(v)
+        return validar_data_etapa(v)
 
     @model_validator(mode='after')
     def validate_tvoo(self) -> Self:
@@ -489,7 +497,7 @@ class EtapaUpdate(BaseModel):
     @field_validator('data')
     @classmethod
     def validate_data(cls, v: date | None) -> date | None:
-        return v if v is None else validar_ano_etapa(v)
+        return v if v is None else validar_data_etapa(v)
 
     pqd: list[PqdEtapaIn] | None = None
     revo: list[RevoEtapaIn] | None = None

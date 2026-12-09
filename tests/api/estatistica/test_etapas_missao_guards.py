@@ -13,7 +13,7 @@ apoio ("ja existentes no banco") sao criadas direto via session, no mesmo
 padrao do test_esfaer_resumo.
 """
 
-from datetime import date, time
+from datetime import UTC, date, datetime, time, timedelta
 from http import HTTPStatus
 
 import pytest
@@ -1047,3 +1047,105 @@ async def test_put_etapa_recusa_ano_absurdo(
     )
 
     assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+# ── Data futura nao existe: etapa registra voo que ja aconteceu ─────
+
+
+def _hoje():
+    """Hoje no dia UTC (etapa e Zulu), o mesmo que a API usa para recusar."""
+    return datetime.now(UTC).date()
+
+
+async def test_post_etapa_recusa_data_futura(
+    client, token, session, anvs, trips
+):
+    """Etapa de amanha somaria horas nao voadas: a API recusa."""
+    missao = await _mk_missao(session)
+    await session.commit()
+    amanha = _hoje() + timedelta(days=1)
+
+    payload = _pl_etapa(
+        '2850', '08:00', '09:00', data=amanha.isoformat(), trips=trips[:1]
+    )
+    payload['missao_id'] = missao.id
+
+    resp = await client.post(ETAPAS_URL, json=payload, headers=_auth(token))
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'posterior a hoje' in resp.json()['errors']['body.data']
+
+
+async def test_post_etapa_aceita_hoje(client, token, session, anvs, trips):
+    """O voo de hoje e o limite: entra."""
+    missao = await _mk_missao(session)
+    await session.commit()
+
+    payload = _pl_etapa(
+        '2850', '08:00', '09:00', data=_hoje().isoformat(), trips=trips[:1]
+    )
+    payload['missao_id'] = missao.id
+
+    resp = await client.post(ETAPAS_URL, json=payload, headers=_auth(token))
+
+    assert resp.status_code == HTTPStatus.CREATED
+
+
+async def test_post_with_etapas_recusa_data_futura(
+    client, token, session, anvs, trips
+):
+    """O endpoint atomico (usado tambem pela sessao de simulador) recusa
+    e nada e gravado."""
+    amanha = _hoje() + timedelta(days=1)
+    payload = {
+        'titulo': 'DATA FUTURA',
+        'obs': None,
+        'is_simulador': False,
+        'etapas': [
+            _pl_etapa(
+                '2850',
+                '08:00',
+                '09:00',
+                data=amanha.isoformat(),
+                trips=trips[:1],
+            )
+        ],
+    }
+
+    resp = await client.post(
+        f'{MISSAO_URL}with-etapas', json=payload, headers=_auth(token)
+    )
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    erros = resp.json()['errors']
+    assert any('posterior a hoje' in msg for msg in erros.values())
+    missoes = await session.scalars(
+        select(Missao).where(Missao.titulo == 'DATA FUTURA')
+    )
+    assert missoes.all() == []
+
+
+async def test_put_etapa_recusa_data_futura(
+    client, token, session, anvs, trips
+):
+    """EtapaUpdate nao herda de EtapaBase — o guard proprio tambem recusa."""
+    missao = await _mk_missao(session)
+    etapa = await _mk_etapa(
+        session,
+        missao.id,
+        anv='2850',
+        dep=time(8, 0),
+        arr=time(9, 0),
+        trip_ids=trips[:1],
+    )
+    await session.commit()
+    amanha = _hoje() + timedelta(days=1)
+
+    resp = await client.put(
+        f'{ETAPAS_URL}{etapa.id}',
+        json={'data': amanha.isoformat()},
+        headers=_auth(token),
+    )
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'posterior a hoje' in resp.json()['errors']['body.data']

@@ -9,6 +9,7 @@ e as regras dos especificos (REVO e Heavy/CDS).
 from datetime import date, time
 
 import pytest
+from freezegun import freeze_time
 from pydantic import ValidationError
 
 from fcontrol_api.schemas.estatistica.etapa import (
@@ -19,6 +20,7 @@ from fcontrol_api.schemas.estatistica.etapa import (
     HeavyCdsEtapaIn,
     RevoEtapaIn,
     TripEtapaIn,
+    validar_data_etapa,
 )
 
 _BASE_ETAPA = dict(
@@ -214,3 +216,25 @@ def test_heavy_cds_com_carga_sem_distancia_rejeita():
 
 def test_heavy_cds_com_carga_radial_zero_aceita():
     HeavyCdsEtapaIn(tipo='heavy', peso=500, dist=150, radial=0)
+
+
+# ── Data da etapa: ate hoje no dia UTC, porque a etapa e lancada em Zulu ──
+# Entre 21h e 24h de Brasilia o dia Zulu ja e o seguinte: o voo que pousa
+# nessa janela tem data Zulu "de amanha" no relogio local e precisa entrar.
+
+
+def test_voo_da_noite_com_data_zulu_do_dia_seguinte_e_aceito():
+    """02:00Z de 21/09 = 23:00 de 20/09 em Brasilia: o voo de 01:30Z de
+    21/09 ja aconteceu e entra, mesmo sendo "amanha" no relogio local."""
+    with freeze_time('2026-09-21 02:00:00'):
+        assert validar_data_etapa(date(2026, 9, 21)) == date(2026, 9, 21)
+        assert EtapaUpdate(data=date(2026, 9, 21)).data == date(2026, 9, 21)
+
+
+def test_dia_seguinte_ao_dia_utc_e_recusado():
+    """23:00Z de 20/09: 21/09 ainda nao chegou em Zulu."""
+    with freeze_time('2026-09-20 23:00:00'):
+        with pytest.raises(ValueError, match='posterior a hoje'):
+            validar_data_etapa(date(2026, 9, 21))
+        with pytest.raises(ValidationError, match='posterior a hoje'):
+            EtapaUpdate(data=date(2026, 9, 21))
