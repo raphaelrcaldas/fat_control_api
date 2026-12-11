@@ -43,7 +43,8 @@ def missao_snapshot(
 
     ATENÇÃO (lazy-load/greenlet): esta função só lê atributos já em
     memória — nunca dispara select. `m` precisa ter os escalares (n_doc,
-    tipo_doc, indenizavel, acrec_desloc, afast, regres, desc, obs, tipo);
+    tipo_doc, indenizavel, acrec_desloc, internacional, afast, regres,
+    desc, obs, tipo);
     `militares` precisa ter, por item, `.user_id`/`.user.nome_guerra`/
     `.p_g`/`.sit` já carregados; `pernoites` precisa ter `.cidade.nome`/
     `.cidade.uf`/`.data_ini`/`.data_fim`/`.acrec_desloc`/`.meia_diaria`/
@@ -88,6 +89,7 @@ def missao_snapshot(
         'tipo_doc': m.tipo_doc,
         'indenizavel': m.indenizavel,
         'acrec_desloc': m.acrec_desloc,
+        'internacional': m.internacional,
         'afast': m.afast.isoformat() if m.afast else None,
         'regres': m.regres.isoformat() if m.regres else None,
         'desc': m.desc,

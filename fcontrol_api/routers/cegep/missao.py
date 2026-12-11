@@ -101,6 +101,7 @@ async def get_fragmentos(
     - ini/fim: Janela de datas (sobreposição: inclui missões cujo
       intervalo afast-regres intersecta [ini, fim])
     - etiqueta_ids: IDs de etiquetas separados por vírgula
+    - internacional: true (só internacionais) ou false (só nacionais)
 
     **Paginação:**
     - page: Número da página (padrão: 1)
@@ -175,6 +176,14 @@ async def get_fragmentos(
         if tipos:
             base_query = base_query.where(FragMis.tipo.in_(tipos))
             count_query = count_query.where(FragMis.tipo.in_(tipos))
+
+    if params.internacional is not None:
+        base_query = base_query.where(
+            FragMis.internacional == params.internacional
+        )
+        count_query = count_query.where(
+            FragMis.internacional == params.internacional
+        )
 
     # Os filtros de cidade/militar/etiqueta adicionam JOINs 1:N que
     # multiplicam as linhas de FragMis. O count já usa DISTINCT; a query

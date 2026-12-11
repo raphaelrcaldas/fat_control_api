@@ -263,6 +263,109 @@ async def test_update_missao_success(
     assert missao_existente.acrec_desloc is True
 
 
+async def _criar_missao(client, token, payload) -> int:
+    """Cria a missao via POST e devolve o id lido da listagem por n_doc."""
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=payload,
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+    listagem = await client.get(
+        '/cegep/missoes/',
+        params={'n_doc': payload['n_doc']},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    return listagem.json()['data'][0]['id']
+
+
+async def _detalhe_missao(client, token, missao_id) -> dict:
+    response = await client.get(
+        f'/cegep/missoes/{missao_id}',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+    return response.json()['data']
+
+
+async def test_create_missao_internacional_persiste(
+    client, token, missao_base_payload
+):
+    """internacional=true na criacao e gravado e volta no detalhe."""
+    missao_base_payload['internacional'] = True
+
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['internacional'] is True
+
+
+async def test_create_missao_sem_internacional_e_false(
+    client, token, missao_base_payload
+):
+    """Sem o campo no payload, a missao criada e nacional."""
+    assert 'internacional' not in missao_base_payload
+
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['internacional'] is False
+
+
+async def test_update_missao_internacional_grava_log_before_after(
+    client, token, missao_base_payload
+):
+    """Alterar internacional true->false grava log com before/after."""
+    missao_base_payload['internacional'] = True
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    edicao = {
+        **missao_base_payload,
+        'id': missao_id,
+        'internacional': False,
+    }
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=edicao,
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['internacional'] is False
+    log_update = next(
+        log for log in detalhe['logs'] if log['action'] == 'update'
+    )
+    assert log_update['before']['internacional'] is True
+    assert log_update['after']['internacional'] is False
+
+
+async def test_update_missao_sem_internacional_preserva_valor(
+    client, token, missao_base_payload
+):
+    """Cliente que nao envia o campo nao zera uma missao internacional."""
+    missao_base_payload['internacional'] = True
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    edicao = {**missao_base_payload, 'id': missao_id, 'desc': 'Editada'}
+    del edicao['internacional']
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=edicao,
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['desc'] == 'Editada'
+    assert detalhe['internacional'] is True
+    log_update = next(
+        log for log in detalhe['logs'] if log['action'] == 'update'
+    )
+    assert log_update['before']['internacional'] is True
+    assert log_update['after']['internacional'] is True
+
+
 async def test_update_missao_not_found(client, token, missao_base_payload):
     """Testa atualizacao de missao inexistente."""
     payload = missao_base_payload.copy()

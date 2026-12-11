@@ -266,3 +266,129 @@ async def test_list_missoes_invalid_etiqueta_ids(
     resp = response.json()
     # Deve retornar vazio pois nao existe etiqueta 99999
     assert resp['total'] == 0
+
+
+async def _missoes_nacional_e_internacional(session, users):
+    """Cria uma missao nacional e uma internacional, ambas em Sao Paulo."""
+    user, _ = users
+    today = date.today()
+    criadas = []
+    for n_doc, internacional in (('8001', False), ('8002', True)):
+        missao = FragMisFactory(
+            n_doc=n_doc,
+            internacional=internacional,
+            afast=datetime.combine(today + timedelta(days=3), time(8, 0)),
+            regres=datetime.combine(today + timedelta(days=6), time(18, 0)),
+        )
+        session.add(missao)
+        await session.flush()
+        session.add(
+            PernoiteFragFactory(
+                frag_id=missao.id,
+                cidade_id=3550308,
+                data_ini=today + timedelta(days=3),
+                data_fim=today + timedelta(days=6),
+            )
+        )
+        session.add(
+            UserFragFactory(
+                frag_id=missao.id, user_id=user.id, sit='d', p_g=user.p_g
+            )
+        )
+        criadas.append(missao)
+    await session.commit()
+    return criadas
+
+
+async def test_list_missoes_filter_internacional(
+    client, session, token, users
+):
+    """true traz so internacionais, false so nacionais, ausente todas."""
+    nacional, internacional = await _missoes_nacional_e_internacional(
+        session, users
+    )
+    headers = {'Authorization': f'Bearer {token}'}
+
+    resp_true = (
+        await client.get(
+            '/cegep/missoes/',
+            params={'internacional': 'true'},
+            headers=headers,
+        )
+    ).json()
+    assert [m['id'] for m in resp_true['data']] == [internacional.id]
+    assert resp_true['total'] == len(resp_true['data']) == 1
+    assert resp_true['data'][0]['internacional'] is True
+
+    resp_false = (
+        await client.get(
+            '/cegep/missoes/',
+            params={'internacional': 'false'},
+            headers=headers,
+        )
+    ).json()
+    assert [m['id'] for m in resp_false['data']] == [nacional.id]
+    assert resp_false['total'] == len(resp_false['data']) == 1
+    assert resp_false['data'][0]['internacional'] is False
+
+    resp_todas = (await client.get('/cegep/missoes/', headers=headers)).json()
+    assert {m['id'] for m in resp_todas['data']} == {
+        nacional.id,
+        internacional.id,
+    }
+    assert resp_todas['total'] == len(resp_todas['data']) == 2
+
+
+async def test_list_missoes_filter_internacional_com_city_total_coerente(
+    client, session, token, users
+):
+    """Combinado com filtro de JOIN, o total continua igual aos itens."""
+    _, internacional = await _missoes_nacional_e_internacional(session, users)
+
+    response = await client.get(
+        '/cegep/missoes/',
+        params={'internacional': 'true', 'city': 'Paulo'},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    resp = response.json()
+    assert [m['id'] for m in resp['data']] == [internacional.id]
+    assert resp['total'] == 1
+
+
+async def test_list_missoes_filter_internacional_com_etiqueta_total_coerente(
+    client, session, token, users
+):
+    """Combinado com etiqueta_ids, o total continua igual aos itens."""
+    nacional, internacional = await _missoes_nacional_e_internacional(
+        session, users
+    )
+    etiqueta = EtiquetaFactory(nome='Comum')
+    session.add(etiqueta)
+    await session.flush()
+    for missao in (nacional, internacional):
+        session.add(FragEtiqueta(frag_id=missao.id, etiqueta_id=etiqueta.id))
+    await session.commit()
+
+    response = await client.get(
+        '/cegep/missoes/',
+        params={'internacional': 'false', 'etiqueta_ids': str(etiqueta.id)},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    resp = response.json()
+    assert [m['id'] for m in resp['data']] == [nacional.id]
+    assert resp['total'] == 1
+
+
+async def test_list_missoes_filter_internacional_invalido(client, token):
+    """Valor que nao e booleano devolve 422."""
+    response = await client.get(
+        '/cegep/missoes/',
+        params={'internacional': 'abc'},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY

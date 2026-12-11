@@ -84,6 +84,9 @@ class FragMis(Base):
     custos: Mapped[dict] = mapped_column(
         JSONB, server_default='{}', nullable=False, init=False
     )
+    internacional: Mapped[bool] = mapped_column(
+        server_default='false', default=False
+    )
     pernoites = relationship(
         'PernoiteFrag',
         backref='frag_mis',

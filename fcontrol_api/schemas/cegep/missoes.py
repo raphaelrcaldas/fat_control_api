@@ -80,6 +80,10 @@ class MissoesFilterParams(BaseModel):
         description="IDs de etiquetas separados por vírgula (ex: '1,2,3')",
     )
 
+    internacional: Optional[bool] = Field(
+        None, description='Só internacionais (true) ou só nacionais (false)'
+    )
+
     page: int = Field(1, ge=1, description='Número da página (inicia em 1)')
 
     per_page: int = Field(
@@ -153,6 +157,7 @@ class FragMisSchema(BaseModel):
     tipo_doc: Literal['os', 'om']
     indenizavel: bool
     acrec_desloc: bool
+    internacional: bool = False
     afast: datetime
     regres: datetime
     desc: TextoLivre
