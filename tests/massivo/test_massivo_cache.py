@@ -1286,7 +1286,7 @@ def _variar(payload: FragMisSchema, variacao: str) -> FragMisSchema | None:
         novo.regres += timedelta(days=dias)
         ultimo.data_fim += timedelta(days=dias)
     try:
-        validar_regras_missao(novo)
+        validar_regras_missao(novo, internacional=novo.internacional)
     except Exception:
         return None
     return novo

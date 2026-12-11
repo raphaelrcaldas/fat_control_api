@@ -369,9 +369,21 @@ async def create_or_update_missao(
     current_user: CurrentUser,
     active_org: ActiveOrg,
 ):
+    # Edição sem o campo (cliente antigo) mantém o valor gravado, então é ele
+    # que decide se o encadeamento de missão nacional se aplica.
+    internacional = payload.internacional
+    if payload.id and 'internacional' not in payload.model_fields_set:
+        internacional = bool(
+            await session.scalar(
+                select(FragMis.internacional).where(
+                    FragMis.id == payload.id, FragMis.uae == active_org
+                )
+            )
+        )
+
     # Regras estruturais (datas, pernoites na janela, militares repetidos)
     # antes de tocar no banco — 400 rico em vez de 500 no cálculo de custos.
-    validar_regras_missao(payload)
+    validar_regras_missao(payload, internacional=internacional)
 
     await bloquear_missoes([payload.id] if payload.id else [], session)
 

@@ -217,6 +217,10 @@ async def test_trecho_de_um_dia_em_missao_de_varias_datas_nao_exige(
     dia = date.today() + timedelta(days=40)
     body = deepcopy(missao_base_payload)
     body['n_doc'] = 7109
+    # Internacional: em missão nacional, trecho sem noite só vale como o
+    # último com meia diária (regra de encadeamento), então este cenário —
+    # trecho de um dia sem meia — só existe em missão internacional.
+    body['internacional'] = True
     body['afast'] = datetime.combine(dia, time(8)).isoformat()
     body['regres'] = datetime.combine(
         dia + timedelta(days=2), time(18)

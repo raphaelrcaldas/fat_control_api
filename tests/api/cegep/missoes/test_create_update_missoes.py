@@ -969,7 +969,8 @@ async def test_create_missao_no_pernoite_on_regres_date(
     """Cobre branch IndexError em verificar_conflitos.
 
     Quando nenhum pernoite tem data_fim == regres.date(),
-    check_md_ult_pnt recebe False e a missao e criada normalmente.
+    check_md_ult_pnt recebe False e a missao e criada normalmente. Desde a
+    regra de encadeamento, esse ramo só é alcançável em missão internacional.
     """
     user, _ = users
     today = date.today()
@@ -987,6 +988,9 @@ async def test_create_missao_no_pernoite_on_regres_date(
         'afast': datetime.combine(afast_date, time(8, 0)).isoformat(),
         'regres': datetime.combine(regres_date, time(18, 0)).isoformat(),
         'desc': 'Missao sem pernoite no regres',
+        # Internacional: o layout de pernoites deste teste não segue o
+        # encadeamento exigido de missão nacional, que não é o assunto aqui.
+        'internacional': True,
         'obs': '',
         'tipo': 'adm',
         'pernoites': [

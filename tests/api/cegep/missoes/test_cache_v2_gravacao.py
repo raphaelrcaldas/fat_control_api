@@ -348,6 +348,9 @@ async def test_historico_registrado_quando_so_os_dias_mudam(
     )
     payload = deepcopy(missao_base_payload)
     payload['n_doc'] = 9207
+    # Internacional: o layout de pernoites deste teste não segue o
+    # encadeamento exigido de missão nacional, que não é o assunto aqui.
+    payload['internacional'] = True
     payload['afast'] = datetime.combine(inicio, time(8, 0)).isoformat()
     payload['regres'] = datetime.combine(
         inicio + timedelta(days=1), time(18, 0)

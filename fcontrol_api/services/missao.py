@@ -37,6 +37,7 @@ from fcontrol_api.services.custos import (
 )
 from fcontrol_api.services.custos.cobertura import (
     erros_cobertura_pernoites,
+    erros_encadeamento_pernoites,
     erros_meia_diaria_mesmo_dia,
 )
 from fcontrol_api.services.custos.congelamento import missoes_congeladas
@@ -128,7 +129,9 @@ async def exigir_missao_descongelada(
         )
 
 
-def validar_regras_missao(payload: FragMisSchema) -> None:
+def validar_regras_missao(
+    payload: FragMisSchema, *, internacional: bool
+) -> None:
     """Valida as regras estruturais do payload antes de persistir.
 
     Sem essas checagens, dados inconsistentes chegam ao cálculo de custos
@@ -185,6 +188,12 @@ def validar_regras_missao(payload: FragMisSchema) -> None:
             tem_diarias=tem_diarias,
         )
     )
+    if not internacional:
+        erros.extend(
+            erros_encadeamento_pernoites(
+                payload.pernoites, afast_date, regres_date
+            )
+        )
 
     if erros:
         raise HTTPException(
