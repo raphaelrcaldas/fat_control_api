@@ -12,6 +12,9 @@ from fcontrol_api.schemas.restricoes import RestricaoDerivada
 # O tripulante permanece adaptado durante 45 dias completos após o último voo.
 DIAS_PARA_DESADAPTACAO = 46
 FUNCOES_ISENTAS_DESADAPTACAO = frozenset({'oe', 'os'})
+# Posição a bordo que não desadapta: um recorte só dela (Pau de Sebo com
+# `pos=O3`) mede o último voo nela, e esse DSV não vira alerta.
+POSICOES_ISENTAS_DESADAPTACAO = frozenset({'O3'})
 
 # Operação cancelada não tira ninguém da unidade; planejada, em andamento e
 # encerrada tiram (a encerrada porque o período já passou e a grade também

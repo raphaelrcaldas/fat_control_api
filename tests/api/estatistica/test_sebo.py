@@ -461,3 +461,50 @@ async def test_inativo_que_voou_respeita_oper(client, session, token, frota):
 
     assert instrutor.id in ids
     assert operacional.id not in ids
+
+
+def _elegivel(itens):
+    return {i['trip_id']: i['elegivel_desadaptacao'] for i in itens}
+
+
+async def test_dsv_do_aluno_e_do_recorte_o3_nao_desadapta(
+    client, session, token, frota
+):
+    """A regra de recência é a de `services/restricoes`, a mesma da escala:
+    aluno (`al`) não desadapta, nem o recorte só de O3. O operacional, sim.
+    A isenção do aluno vem da linha, não do filtro `oper`."""
+    hoje = await session.scalar(select(func.current_date()))
+    op = await _tripulante(session)
+    aluno = await _tripulante(session, oper='al')
+    await session.commit()
+
+    padrao = _elegivel(await _get(client, token, ano=hoje.year))
+    so_o3 = _elegivel(await _get(client, token, ano=hoje.year, pos='O3'))
+    com_o3 = _elegivel(
+        await _get(client, token, ano=hoje.year, pos=['1P', 'O3'])
+    )
+
+    assert padrao[op.id] is True
+    assert padrao[aluno.id] is False
+    assert so_o3[op.id] is False
+    assert com_o3[op.id] is True
+    so_alunos = _elegivel(await _get(client, token, ano=hoje.year, oper='al'))
+    assert so_alunos == {aluno.id: False}
+
+
+@pytest.mark.parametrize('funcao', ['oe', 'os'])
+async def test_oe3_e_obs_sar_nao_desadaptam(
+    client, session, token, frota, funcao
+):
+    """As funções OE-3 (`oe`) e Obs SAR (`os`) são isentas da recência."""
+    hoje = await session.scalar(select(func.current_date()))
+    user = UserFactory(unidade='11gt')
+    session.add(user)
+    await session.flush()
+    trip = TripFactory(user_id=user.id, func=funcao, oper='op', uae='11gt')
+    session.add(trip)
+    await session.commit()
+
+    data = await _get(client, token, func=funcao, ano=hoje.year)
+
+    assert _elegivel(data)[trip.id] is False

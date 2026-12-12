@@ -23,6 +23,10 @@ from fcontrol_api.schemas.estatistica.sebo import (
 )
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import ActiveOrg
+from fcontrol_api.services.restricoes import (
+    POSICOES_ISENTAS_DESADAPTACAO,
+    elegivel_desadaptacao,
+)
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -90,8 +94,12 @@ async def list_sebo(
     DSV e cartões são estado atual e só vêm no ano corrente (ou num ano
     futuro, que não tem horas). Num ano anterior, `data_ult_voo` é o
     último voo real dentro daquele ano, e `dsv` e os cartões vêm vazios.
+    `elegivel_desadaptacao` diz se o DSV do tripulante vira alerta.
     """
     func_bordo_list = await _posicoes_da_funcao(session, func, pos)
+    recorte_sem_desadaptacao = bool(pos) and set(pos) <= (
+        POSICOES_ISENTAS_DESADAPTACAO
+    )
     ref_ano = ano or date.today().year
     jan1 = date(ref_ano, 1, 1)
     dec31 = date(ref_ano, 12, 31)
@@ -219,6 +227,8 @@ async def list_sebo(
             func=r.func,
             oper=r.oper,
             active=r.active,
+            elegivel_desadaptacao=not recorte_sem_desadaptacao
+            and elegivel_desadaptacao(funcao=r.func, operacionalidade=r.oper),
             voo=SeboVoo(
                 h_ano=r.h_ano,
                 dsv=None if passado else r.dsv,

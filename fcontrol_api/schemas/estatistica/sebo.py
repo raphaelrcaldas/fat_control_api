@@ -41,6 +41,9 @@ class SeboTripOut(BaseModel):
     func: str
     oper: str
     active: bool
+    # Regra de recência de `services/restricoes`: OE-3, Obs SAR e aluno não
+    # desadaptam, e o recorte só de O3 também não. Falso = DSV sem alerta.
+    elegivel_desadaptacao: bool
     voo: SeboVoo
     cartoes: SeboCartoes
 
