@@ -197,6 +197,116 @@ class MissaoLogOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CustoRefOut(BaseModel):
+    """Referência (diária ou soldo) usada numa parcela do custo."""
+
+    tabela: Literal['diaria', 'soldo']
+    id: int
+
+
+class CustoParcelaOut(BaseModel):
+    """Linhas consecutivas de um pernoite com mesmo tipo, valor e ref.
+
+    `qtd` é o número de linhas (dias, para diária, meia e gratificação);
+    o acréscimo do pernoite é uma parcela sem datas nem ref.
+    `valor_unit` é o valor de cada linha, já com o fator (a meia diária
+    vem pela metade): `qtd × valor_unit = total`.
+    """
+
+    tipo: Literal[
+        'diaria', 'meia_diaria', 'gratificacao', 'acrescimo_pernoite'
+    ]
+    qtd: int
+    valor_unit: float
+    total: float
+    data_ini: date | None = None
+    data_fim: date | None = None
+    ref: CustoRefOut | None = None
+
+
+class CustoCombinacaoPernoiteOut(BaseModel):
+    """Custo por militar de uma combinação num pernoite, e o do grupo."""
+
+    chave: str
+    p_g: PostoGradEnum
+    sit: Literal['c', 'd', 'g']
+    qtd: int
+    subtotal: float
+    # subtotal × qtd
+    total: float
+    dias: int
+    diarias: float
+    # Primeira e última data das linhas; None no legado e sem dias pagos.
+    dia_ini: date | None = None
+    dia_fim: date | None = None
+    # Vazio no cache legado (sem memória por dia).
+    parcelas: list[CustoParcelaOut] = []
+
+
+class CustoCidadeOut(BaseModel):
+    nome: str
+    uf: str
+
+
+class CustoPernoiteResumoOut(BaseModel):
+    """Pernoite do cache gravado, com as combinações dos militares atuais."""
+
+    id: int
+    # None se a cidade calculada não é mais a de nenhum pernoite da missão
+    # (dados alterados depois do cálculo).
+    cidade: CustoCidadeOut | None = None
+    data_ini: date
+    data_fim: date
+    grupo_cid: int
+    # Acréscimo por militar, já incluído no subtotal das combinações que o
+    # recebem (não soma de novo no `total`).
+    acrescimo: float
+    total: float
+    combinacoes: list[CustoCombinacaoPernoiteOut] = []
+
+
+class CustoMilitarOut(BaseModel):
+    user_id: int
+    p_g: PostoGradEnum
+    nome_guerra: str
+    sit: Literal['c', 'd', 'g']
+    chave: str
+    situacao: SituacaoCusto
+    total: float
+    dias: int
+    diarias: float
+    acrescimo_missao: float
+
+
+class CustoSituacaoOut(BaseModel):
+    sit: Literal['c', 'd', 'g']
+    qtd: int
+    # Inclui o `acrescimo` (da missão) dos militares do grupo.
+    total: float
+    acrescimo: float
+
+
+class MissaoCustosOut(BaseModel):
+    """Resumo do custo gravado da missão, com as somas prontas.
+
+    Lido do cache, sem recálculo. Com `estrutura_invalida` não há valores:
+    `total` é None e as listas vêm vazias, nunca parciais. Missão sem
+    pernoites: `pernoites` vazio, total zero e os militares zerados.
+    """
+
+    situacao: SituacaoCusto
+    # None no cache legado ou ausente.
+    calculado_em: datetime | None = None
+    versao_formula: int | None = None
+    congelada: bool = False
+    # Cache v1 convertido: sem memória por dia (`parcelas` vazias).
+    legado: bool = False
+    total: float | None = None
+    por_situacao: list[CustoSituacaoOut] = []
+    militares: list[CustoMilitarOut] = []
+    pernoites: list[CustoPernoiteResumoOut] = []
+
+
 class MissaoDetail(FragMisSchema):
     """FragMis com histórico de auditoria."""
 
@@ -205,6 +315,9 @@ class MissaoDetail(FragMisSchema):
     # da missão (ver `custos.integridade.avaliar_cache`).
     custo_inconsistente: bool = False
     situacao_custo: SituacaoCusto = 'ok'
+    # Só de saída. O model `FragMis.custos` é o JSONB bruto do cache, então
+    # este schema não pode ser validado direto do ORM (ver `get_missao`).
+    custos: MissaoCustosOut | None = None
 
 
 # ============ SIMULAÇÃO DE CUSTO (planejamento, sem persistência) ============

@@ -44,7 +44,9 @@ from fcontrol_api.services.comis import (
     recalcular_cache_comiss,
     verificar_usrs_comiss,
 )
+from fcontrol_api.services.custos.congelamento import missoes_congeladas
 from fcontrol_api.services.custos.historico import registrar_historico
+from fcontrol_api.services.custos.leitura import resumo_custos_missao
 from fcontrol_api.services.logs import log_user_action, missao_snapshot
 from fcontrol_api.services.missao import (
     adicionar_missao,
@@ -347,13 +349,26 @@ async def get_missao(id: int, session: Session, active_org: ActiveOrg):
             )
         )
 
-    missao_detail = MissaoDetail.model_validate(missao)
+    # Valida passando pelo `FragMisSchema`: direto do ORM, o campo `custos`
+    # do detalhe leria o JSONB bruto de `FragMis.custos`.
+    missao_detail = MissaoDetail.model_validate(
+        FragMisSchema.model_validate(missao), from_attributes=True
+    )
     missao_detail.logs = logs
     # Avaliação ao abrir a missão: compara o hash dos inputs atuais com o
     # gravado no cache de custos (detecta drift) e a versão da fórmula.
-    avaliacao = await avaliar_missao(missao, session)
+    congelada = missao.id in await missoes_congeladas([missao.id], session)
+    avaliacao = await avaliar_missao(missao, session, congelada=congelada)
     missao_detail.custo_inconsistente = avaliacao.situacao != 'ok'
     missao_detail.situacao_custo = avaliacao.situacao
+    # Resumo do custo gravado, só leitura (nunca levanta).
+    missao_detail.custos = resumo_custos_missao(
+        avaliacao,
+        missao_detail.users,
+        missao_detail.pernoites,
+        congelada=congelada,
+        missao_id=missao.id,
+    )
 
     return success_response(data=missao_detail)
 

@@ -6,12 +6,26 @@ recalculam nada: combinação sem cache utilizável (`estrutura_invalida`)
 retorna zerada, registra em log e sinaliza `custo_inconsistente` em vez de
 produzir dinheiro errado silenciosamente. Qualquer situação diferente de
 `ok` (inclusive `formula_anterior`) liga o aviso; nos demais casos os
-valores gravados continuam visíveis.
+valores gravados continuam visíveis. `resumo_custos_missao` monta, do mesmo
+cache, o resumo da página da missão (total, por situação, por militar e por
+pernoite).
 """
 
 import logging
 from decimal import Decimal
 
+from fcontrol_api.schemas.cegep.missoes import (
+    CustoCidadeOut,
+    CustoCombinacaoPernoiteOut,
+    CustoMilitarOut,
+    CustoParcelaOut,
+    CustoPernoiteResumoOut,
+    CustoRefOut,
+    CustoSituacaoOut,
+    MissaoCustosOut,
+    PernoiteFragMis,
+    UserFragMis,
+)
 from fcontrol_api.services.custos.calculo import GRUPO_CIDADE_PADRAO
 from fcontrol_api.services.custos.formato import (
     CacheMissaoV2,
@@ -213,3 +227,232 @@ def custo_missao(p_g, sit: str, mis: dict, avaliacao: AvaliacaoCusto) -> dict:
     mis.update(totais)
     mis['qtd_ac'] = qtd_ac
     return mis
+
+
+def _parcelas(linhas: list[LinhaV2]) -> list[CustoParcelaOut]:
+    """Agrupa linhas consecutivas de mesmo tipo, valor e referência."""
+    grupos: list[list[LinhaV2]] = []
+    for linha in linhas:
+        anterior = grupos[-1][-1] if grupos else None
+        if anterior is not None and (
+            anterior.tipo,
+            anterior.valor,
+            anterior.ref,
+        ) == (linha.tipo, linha.valor, linha.ref):
+            grupos[-1].append(linha)
+        else:
+            grupos.append([linha])
+    return [
+        CustoParcelaOut(
+            tipo=grupo[0].tipo,
+            qtd=len(grupo),
+            valor_unit=float(grupo[0].valor),
+            total=float(sum((linha.valor for linha in grupo), Decimal(0))),
+            data_ini=grupo[0].data,
+            data_fim=grupo[-1].data,
+            ref=(
+                None
+                if grupo[0].ref is None
+                else CustoRefOut(
+                    tabela=grupo[0].ref.tabela, id=grupo[0].ref.id
+                )
+            ),
+        )
+        for grupo in grupos
+    ]
+
+
+def _resumo(
+    avaliacao: AvaliacaoCusto,
+    users: list[UserFragMis],
+    pernoites: list[PernoiteFragMis],
+    *,
+    congelada: bool,
+    missao_id,
+) -> MissaoCustosOut:
+    cache = avaliacao.cache
+    legado = cache is not None and cache.meta.origem == 'legado'
+    # O `calculado_em` do legado é o instante da conversão, não do cálculo.
+    calculado_em = None if cache is None or legado else cache.meta.calculado_em
+    versao_formula = None if cache is None else cache.meta.versao_formula
+
+    combinacoes: dict[str, list[UserFragMis]] = {}
+    for uf in users:
+        chave = chave_combinacao(uf.p_g, uf.sit)
+        combinacoes.setdefault(chave, []).append(uf)
+    situacoes = {
+        chave: _situacao_da_combinacao(avaliacao, chave)
+        for chave in combinacoes
+    }
+
+    if avaliacao.situacao == 'estrutura_invalida' or (
+        'estrutura_invalida' in situacoes.values()
+    ):
+        return MissaoCustosOut(
+            situacao='estrutura_invalida',
+            calculado_em=calculado_em,
+            versao_formula=versao_formula,
+            congelada=congelada,
+            legado=legado,
+        )
+
+    # Mesma leitura da aba Pagamentos (`totais_combinacao`); sem cache
+    # (missão sem pernoites) a combinação vale zero.
+    zero = TotalCombinacaoV2(
+        total=Decimal(0),
+        dias=0,
+        diarias=Decimal(0),
+        acrescimo_missao=Decimal(0),
+    )
+    totais: dict[str, TotalCombinacaoV2] = {}
+    for chave, (uf, *_) in combinacoes.items():
+        total, _ = total_combinacao(
+            avaliacao, uf.p_g, uf.sit, missao_id=missao_id
+        )
+        totais[chave] = total or zero
+
+    militares = []
+    total_geral = Decimal(0)
+    for uf in users:
+        chave = chave_combinacao(uf.p_g, uf.sit)
+        total = totais[chave]
+        total_geral += total.total
+        militares.append(
+            CustoMilitarOut(
+                user_id=uf.user_id,
+                p_g=uf.p_g,
+                nome_guerra=uf.user.nome_guerra,
+                sit=uf.sit,
+                chave=chave,
+                situacao=situacoes[chave],
+                total=float(total.total),
+                dias=total.dias,
+                diarias=float(total.diarias),
+                acrescimo_missao=float(total.acrescimo_missao),
+            )
+        )
+
+    por_situacao = []
+    for sit in ('c', 'd', 'g'):
+        grupo = [
+            totais[chave_combinacao(uf.p_g, uf.sit)]
+            for uf in users
+            if uf.sit == sit
+        ]
+        if grupo:
+            por_situacao.append(
+                CustoSituacaoOut(
+                    sit=sit,
+                    qtd=len(grupo),
+                    total=float(sum((t.total for t in grupo), Decimal(0))),
+                    acrescimo=float(
+                        sum((t.acrescimo_missao for t in grupo), Decimal(0))
+                    ),
+                )
+            )
+
+    # Os pernoites são os do cache (o que foi somado no total); a cidade
+    # vem dos pernoites atuais da missão, pelo código gravado.
+    cidades = {p.cidade.codigo: p.cidade for p in pernoites}
+    resumo_pernoites = []
+    gravados = sorted(
+        cache.pernoites.items() if cache else [],
+        key=lambda item: (item[1].data_ini, item[1].data_fim, int(item[0])),
+    )
+    for pid, pernoite in gravados:
+        blocos = []
+        total_pernoite = Decimal(0)
+        for chave, grupo in combinacoes.items():
+            bloco = pernoite.combinacoes[chave]
+            datas = [
+                linha.data
+                for linha in bloco.linhas or []
+                if linha.data is not None
+            ]
+            total_pernoite += bloco.subtotal * len(grupo)
+            blocos.append(
+                CustoCombinacaoPernoiteOut(
+                    chave=chave,
+                    p_g=grupo[0].p_g,
+                    sit=grupo[0].sit,
+                    qtd=len(grupo),
+                    subtotal=float(bloco.subtotal),
+                    total=float(bloco.subtotal * len(grupo)),
+                    dias=bloco.dias,
+                    diarias=float(bloco.diarias),
+                    dia_ini=min(datas, default=None),
+                    dia_fim=max(datas, default=None),
+                    parcelas=_parcelas(bloco.linhas or []),
+                )
+            )
+        cidade = cidades.get(pernoite.cidade)
+        resumo_pernoites.append(
+            CustoPernoiteResumoOut(
+                id=int(pid),
+                cidade=(
+                    None
+                    if cidade is None
+                    else CustoCidadeOut(nome=cidade.nome, uf=cidade.uf)
+                ),
+                data_ini=pernoite.data_ini,
+                data_fim=pernoite.data_fim,
+                grupo_cid=pernoite.grupo_cid,
+                acrescimo=float(pernoite.acrescimo),
+                total=float(total_pernoite),
+                combinacoes=blocos,
+            )
+        )
+
+    return MissaoCustosOut(
+        situacao=avaliacao.situacao,
+        calculado_em=calculado_em,
+        versao_formula=versao_formula,
+        congelada=congelada,
+        legado=legado,
+        total=float(total_geral),
+        por_situacao=por_situacao,
+        militares=militares,
+        pernoites=resumo_pernoites,
+    )
+
+
+def resumo_custos_missao(
+    avaliacao: AvaliacaoCusto,
+    users: list[UserFragMis],
+    pernoites: list[PernoiteFragMis],
+    *,
+    congelada: bool,
+    missao_id=None,
+) -> MissaoCustosOut:
+    """Resumo do custo gravado da missão para a página da missão.
+
+    Função pura sobre o cache já avaliado: total, por situação (c, d, g),
+    por militar (na ordem de `users`) e por pernoite, com as combinações
+    dos militares atuais e as parcelas da memória por dia. Nada é
+    recalculado. O total do militar é o de `total_combinacao`, o mesmo da
+    aba Pagamentos; o do pernoite soma subtotal × militares de cada
+    combinação, e o acréscimo do pernoite já está nos subtotais.
+
+    `estrutura_invalida` (geral ou de qualquer combinação) sai sem
+    valores. Nunca levanta: falha inesperada vira `estrutura_invalida`,
+    registrada em log, para não derrubar a leitura da missão.
+    """
+    try:
+        return _resumo(
+            avaliacao,
+            users,
+            pernoites,
+            congelada=congelada,
+            missao_id=missao_id,
+        )
+    # Amplo de propósito: o resumo vai no GET único da página, e uma
+    # falha aqui não pode derrubar a missão inteira. O erro fica no log.
+    except Exception:
+        logger.exception(
+            'Resumo de custos da missão id=%s não montado; '
+            'exibido como estrutura inválida.',
+            missao_id,
+        )
+        return MissaoCustosOut(
+            situacao='estrutura_invalida', congelada=congelada
+        )
