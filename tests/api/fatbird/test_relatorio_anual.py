@@ -54,7 +54,7 @@ async def refs(session):
             active=True,
             sit='DI',
             obs=None,
-            is_sim=True,
+            projeto='S8',
         ),
     ])
     await session.flush()

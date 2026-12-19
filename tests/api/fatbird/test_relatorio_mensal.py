@@ -68,7 +68,7 @@ async def monthly_refs(session):
         tipo,
         Aeronave(matricula='2871', active=True, sit='DI', obs=None),
         Aeronave(
-            matricula='9971', active=True, sit='DI', obs=None, is_sim=True
+            matricula='9971', active=True, sit='DI', obs=None, projeto='S8'
         ),
     ])
     await session.flush()

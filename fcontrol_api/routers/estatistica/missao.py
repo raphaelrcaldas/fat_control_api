@@ -448,7 +448,8 @@ async def update_missao_with_etapas(
             detail=str(exc),
         ) from exc
 
-    # Consistencia anv x tipo da missao (simulador usa aeronave is_sim).
+    # Consistencia anv x tipo da missao (simulador usa aeronave de
+    # projeto de simulador).
     for label, e in payload_etapas:
         try:
             await assert_anv_simulador_consistency(

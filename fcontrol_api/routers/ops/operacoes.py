@@ -334,7 +334,8 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
             .select_from(Etapa)
             .join(Aeronave, Aeronave.matricula == Etapa.anv)
             .join(ProjetoAnv, ProjetoAnv.id_projeto == Aeronave.projeto)
-            .where(in_op)
+            # Simulador tem projeto próprio, mas não é outro modelo voado.
+            .where(in_op, ProjetoAnv.is_sim.is_(False))
         )
     ) or 0
 

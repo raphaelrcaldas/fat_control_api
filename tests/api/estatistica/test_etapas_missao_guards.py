@@ -114,7 +114,7 @@ async def anvs(session):
         Aeronave(matricula='2850', active=True, sit='DI', obs=None),
         Aeronave(matricula='2851', active=True, sit='DI', obs=None),
         Aeronave(
-            matricula='9990', active=True, sit='DI', obs=None, is_sim=True
+            matricula='9990', active=True, sit='DI', obs=None, projeto='S8'
         ),
     ])
     await session.commit()
@@ -542,6 +542,34 @@ async def test_with_etapas_anv_simulador_incoerente_rejeita(
     )
     assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert 'simulador' in resp.json()['message'].lower()
+
+
+@pytest.mark.parametrize(
+    ('is_simulador', 'anv', 'status'),
+    [
+        (True, '9990', HTTPStatus.CREATED),
+        (False, '2850', HTTPStatus.CREATED),
+        (True, '2850', HTTPStatus.UNPROCESSABLE_ENTITY),
+        (False, '9990', HTTPStatus.UNPROCESSABLE_ENTITY),
+    ],
+)
+async def test_with_etapas_anv_simulador_vem_do_projeto(
+    client, token, anvs, is_simulador, anv, status
+):
+    """A marca de simulador da aeronave é a do projeto: '9990' (S8) só
+    serve a missão de simulador e '2850' (C8) só a voo real."""
+    body = {
+        'titulo': None,
+        'obs': None,
+        'is_simulador': is_simulador,
+        'etapas': [_pl_etapa(anv, '10:00:00', '11:00:00')],
+    }
+    resp = await client.post(
+        f'{MISSAO_URL}with-etapas', json=body, headers=_auth(token)
+    )
+    assert resp.status_code == status
+    if status == HTTPStatus.UNPROCESSABLE_ENTITY:
+        assert 'simulador' in resp.json()['message'].lower()
 
 
 async def test_seed_etapa_persistida_visivel_na_listagem(

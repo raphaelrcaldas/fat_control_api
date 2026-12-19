@@ -71,17 +71,14 @@ async def create_aeronave(
             detail='Aeronave com esta matrícula já existe',
         )
 
-    # O projeto precisa ser operado pela org ativa, e a marca de simulador
-    # vem dele: o `is_sim` do corpo é ignorado.
-    projeto_is_sim = await session.scalar(
-        select(ProjetoAnv.is_sim)
-        .join(TenantProjeto, TenantProjeto.projeto == ProjetoAnv.id_projeto)
-        .where(
-            TenantProjeto.uae == active_org,
-            ProjetoAnv.id_projeto == aeronave.projeto,
+    # O projeto precisa ser operado pela org ativa. A marca de simulador é
+    # dele: o `is_sim` do corpo é ignorado.
+    autorizado = await session.scalar(
+        _projetos_da_org(active_org).where(
+            TenantProjeto.projeto == aeronave.projeto
         )
     )
-    if projeto_is_sim is None:
+    if not autorizado:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Projeto não disponível para a organização',
@@ -92,7 +89,6 @@ async def create_aeronave(
         active=aeronave.active,
         sit=aeronave.sit,
         obs=aeronave.obs,
-        is_sim=projeto_is_sim,
         projeto=aeronave.projeto,
     )
 
@@ -149,7 +145,14 @@ async def list_aeronaves(
         filters.append(Aeronave.active == active)
 
     if is_sim is not None:
-        filters.append(Aeronave.is_sim == is_sim)
+        # A marca de simulador é do projeto.
+        filters.append(
+            Aeronave.projeto.in_(
+                select(ProjetoAnv.id_projeto).where(
+                    ProjetoAnv.is_sim == is_sim
+                )
+            )
+        )
 
     for f in filters:
         base_query = base_query.where(f)

@@ -348,6 +348,64 @@ async def test_get_detail_sums_specific_mission_metrics_once(
     assert kpis['peso_lancado'] == 2300
 
 
+async def test_get_detail_modelos_ignora_projeto_de_simulador(
+    client, session, users, token
+):
+    """Etapas em C8 e no simulador (S8) contam um modelo só: o simulador
+    tem modelo próprio, mas não é outro modelo de aeronave."""
+    user, _ = users
+    op = OperacaoFactory(
+        created_by=user.id,
+        data_inicio=date(2025, 6, 1),
+        data_fim=date(2025, 6, 10),
+    )
+    session.add_all([
+        op,
+        Aeronave(matricula='2850', active=True, sit='DI', obs=None),
+        Aeronave(
+            matricula='2859', active=True, sit='DI', obs=None, projeto='S8'
+        ),
+    ])
+    await session.flush()
+
+    missao = Missao(titulo=None, obs=None, uae='11gt')
+    session.add(missao)
+    await session.flush()
+    for anv, dep, arr in [
+        ('2850', time(10, 0), time(11, 0)),
+        ('2859', time(12, 0), time(13, 0)),
+    ]:
+        etapa = Etapa(
+            missao_id=missao.id,
+            obs=None,
+            data=date(2025, 6, 5),
+            origem='SBGL',
+            destino='SBGL',
+            dep=dep,
+            arr=arr,
+            anv=anv,
+            pousos=1,
+            tow=None,
+            pax=None,
+            carga=None,
+            comb=None,
+            lub=None,
+            nivel=None,
+            sagem=True,
+            parte1=True,
+        )
+        session.add(etapa)
+        await session.flush()
+        session.add(OperacaoEtapa(etapa_id=etapa.id, operacao_id=op.id))
+    await session.commit()
+
+    resp = await client.get(f'{BASE}{op.id}', headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    kpis = resp.json()['data']['kpis']
+    assert kpis['etapas'] == 2
+    assert kpis['modelos'] == 1
+
+
 async def test_get_detail_not_found(client, token):
     resp = await client.get(f'{BASE}999999', headers=_auth(token))
     assert resp.status_code == HTTPStatus.NOT_FOUND

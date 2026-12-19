@@ -23,7 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.database import get_session
 from fcontrol_api.models.estatistica.relatorio_voo import RelatorioVoo
-from fcontrol_api.models.shared.aeronaves import Aeronave, TenantProjeto
+from fcontrol_api.models.shared.aeronaves import (
+    Aeronave,
+    ProjetoAnv,
+    TenantProjeto,
+)
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.estatistica.relatorio_voo import (
     RelatoriosVooPeriodoOut,
@@ -123,9 +127,11 @@ async def enviar_relatorio(
     # Frota da unidade: projetos operados pela org ativa, sem simulador —
     # missão de simulador não gera relatório de voo. Inativa é aceita.
     da_frota = await session.scalar(
-        select(Aeronave.matricula).where(
+        select(Aeronave.matricula)
+        .join(ProjetoAnv, ProjetoAnv.id_projeto == Aeronave.projeto)
+        .where(
             Aeronave.matricula == anv,
-            Aeronave.is_sim.is_(False),
+            ProjetoAnv.is_sim.is_(False),
             Aeronave.projeto.in_(
                 select(TenantProjeto.projeto).where(
                     TenantProjeto.uae == active_org

@@ -11,7 +11,11 @@ from fcontrol_api.models.estatistica.etapa import (
     Missao,
     OIEtapa,
 )
-from fcontrol_api.models.shared.aeronaves import Aeronave, TenantProjeto
+from fcontrol_api.models.shared.aeronaves import (
+    Aeronave,
+    ProjetoAnv,
+    TenantProjeto,
+)
 from fcontrol_api.schemas.estatistica.horas_anv import (
     AnvHorasResponse,
     AnvHorasRow,
@@ -46,10 +50,10 @@ async def get_horas_anv(
     sem OI fica fora ate alguem imputa-lo.
 
     Mesma regra de OI que `/indicadores`, mas **nao ha paridade plena**
-    com ele: aqui o recorte de simulador e por `Aeronave.is_sim` (a
-    aeronave e um simulador), la e por `Missao.is_simulador` (o voo foi
-    lancado como simulador). Aeronave real em missao de simulador soma
-    aqui e nao soma la.
+    com ele: aqui o recorte de simulador e por `ProjetoAnv.is_sim` (a
+    aeronave e de projeto de simulador), la e por `Missao.is_simulador`
+    (o voo foi lancado como simulador). Aeronave real em missao de
+    simulador soma aqui e nao soma la.
     """
     # Escopo por org: só a frota dos projetos operados pela org ativa.
     projetos_org = select(TenantProjeto.projeto).where(
@@ -78,7 +82,7 @@ async def get_horas_anv(
     # Filtro: frota da org E nao simulador E (ativa OU com voo no ano)
     valid_filter = [
         Aeronave.projeto.in_(projetos_org),
-        Aeronave.is_sim.is_(False),
+        ProjetoAnv.is_sim.is_(False),
         or_(
             Aeronave.active.is_(True),
             Aeronave.matricula.in_(anvs_com_voo),
@@ -87,6 +91,7 @@ async def get_horas_anv(
 
     anvs_result = await session.execute(
         select(Aeronave.matricula)
+        .join(ProjetoAnv, ProjetoAnv.id_projeto == Aeronave.projeto)
         .where(*valid_filter)
         .order_by(Aeronave.matricula)
     )

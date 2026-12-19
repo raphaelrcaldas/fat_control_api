@@ -70,11 +70,11 @@ def storage(monkeypatch):
 
 @pytest.fixture
 async def frota(session):
-    """2850 (C8, 11gt), 2851 simulador (C8), 1301 (C1, 1gt)."""
+    """2850 (C8, 11gt), 2851 simulador (S8, 11gt), 1301 (C1, 1gt)."""
     session.add_all([
         Aeronave(matricula='2850', active=True, sit='DI', obs=None),
         Aeronave(
-            matricula='2851', active=True, sit='DI', obs=None, is_sim=True
+            matricula='2851', active=True, sit='DI', obs=None, projeto='S8'
         ),
         Aeronave(
             matricula='1301', active=True, sit='DI', obs=None, projeto='C1'

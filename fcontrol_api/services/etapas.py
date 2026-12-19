@@ -19,7 +19,7 @@ from fcontrol_api.models.estatistica.etapa import (
     TipoMissao,
     TripEtapa,
 )
-from fcontrol_api.models.shared.aeronaves import Aeronave
+from fcontrol_api.models.shared.aeronaves import Aeronave, ProjetoAnv
 from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
@@ -275,12 +275,12 @@ async def assert_anv_simulador_consistency(
     """Valida que o tipo da aeronave casa com o tipo da missao.
 
     `pairs` e uma colecao de (anv, is_simulador). Regras:
-    - Missao de simulador (is_simulador=True) exige aeronave com
-      `is_sim=True`.
+    - Missao de simulador (is_simulador=True) exige aeronave de projeto
+      com `is_sim=True`.
     - Aeronave de simulador so pode ser usada em missao de
       simulador (impede usar o simulador em voo real e vice-versa).
 
-    A consistencia se apoia em `Aeronave.is_sim` (fonte de verdade),
+    A consistencia se apoia em `ProjetoAnv.is_sim` (fonte de verdade),
     nao numa matricula fixa. Levanta ValueError no primeiro conflito.
     """
     anvs = {anv.upper() for anv, _ in pairs}
@@ -288,9 +288,9 @@ async def assert_anv_simulador_consistency(
         return
 
     rows = await session.execute(
-        select(Aeronave.matricula, Aeronave.is_sim).where(
-            Aeronave.matricula.in_(anvs)
-        )
+        select(Aeronave.matricula, ProjetoAnv.is_sim)
+        .join(ProjetoAnv, ProjetoAnv.id_projeto == Aeronave.projeto)
+        .where(Aeronave.matricula.in_(anvs))
     )
     is_sim_by_anv = {matricula: is_sim for matricula, is_sim in rows.all()}
 

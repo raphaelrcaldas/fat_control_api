@@ -80,9 +80,9 @@ async def test_create_aeronave_is_sim_do_corpo_ignorado(
     assert response.status_code == HTTPStatus.CREATED
     assert response.json()['data']['is_sim'] is False
     gravada = await session.scalar(
-        select(Aeronave.is_sim).where(Aeronave.matricula == '2863')
+        select(Aeronave).where(Aeronave.matricula == '2863')
     )
-    assert gravada is False
+    assert gravada.is_sim is False
 
 
 async def test_create_aeronave_with_obs(client, token):
@@ -360,6 +360,34 @@ async def test_list_aeronaves_filter_by_active(
     assert all(a['active'] for a in data['data'])
 
 
+@pytest.mark.parametrize(
+    ('is_sim', 'esperadas'),
+    [('true', {'2859'}), ('false', {'2850', '2851', '2852'})],
+)
+async def test_list_aeronaves_filter_by_is_sim_vem_do_projeto(
+    client, session, token_sem_perm, aeronaves, is_sim, esperadas
+):
+    """`?is_sim=` filtra pela marca do projeto: só a de S8 é simulador."""
+    session.add(
+        Aeronave(
+            matricula='2859', active=True, sit='DI', obs=None, projeto='S8'
+        )
+    )
+    await session.commit()
+
+    response = await client.get(
+        '/ops/aeronaves/',
+        headers={'Authorization': f'Bearer {token_sem_perm}'},
+        params={'is_sim': is_sim},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    data = response.json()
+    assert {a['matricula'] for a in data['data']} == esperadas
+    assert data['total'] == len(esperadas)
+    assert all(a['is_sim'] is (is_sim == 'true') for a in data['data'])
+
+
 async def test_list_aeronaves_empty(client, token_sem_perm):
     response = await client.get(
         '/ops/aeronaves/',
@@ -575,6 +603,29 @@ async def test_update_aeronave_is_sim_aceito_e_ignorado(
     assert response.json()['data']['is_sim'] is False
     await session.refresh(aeronave)
     assert aeronave.is_sim is False
+
+
+async def test_update_aeronave_simulador_is_sim_false_ignorado(
+    client, session, token
+):
+    """No sentido inverso: `is_sim: false` não tira a aeronave de S8 do
+    simulador."""
+    session.add(
+        Aeronave(
+            matricula='2859', active=True, sit='DI', obs=None, projeto='S8'
+        )
+    )
+    await session.commit()
+
+    response = await client.put(
+        '/ops/aeronaves/2859',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'is_sim': False, 'sit': 'DO'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    data = response.json()['data']
+    assert (data['is_sim'], data['sit']) == (True, 'DO')
 
 
 @pytest.mark.parametrize('campo', ['sit', 'active', 'is_sim'])

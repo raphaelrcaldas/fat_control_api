@@ -55,7 +55,9 @@ class AeronaveUpdate(BaseModel):
     @field_validator('active', 'sit', 'is_sim', mode='before')
     @classmethod
     def nao_nulo(cls, v: object) -> object:
-        """Barra `null` explícito em coluna NOT NULL (seria 500 no commit).
+        """Barra `null` explícito: em `active` e `sit`, colunas NOT NULL,
+        seria 500 no commit. `is_sim` é ignorado pela rota, mas segue com
+        o mesmo 422 para o contrato do PUT não mudar com a saída da coluna.
 
         O campo omitido não passa por aqui (`validate_default` é False),
         então a atualização parcial continua valendo.

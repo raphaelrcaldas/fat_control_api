@@ -76,9 +76,6 @@ class Aeronave(Base):
         default='C8',
         server_default='C8',
     )
-    # Cópia de `ProjetoAnv.is_sim`, gravada na criação. O `server_default`
-    # cobre o intervalo em que a coluna deixa de ser mapeada e ainda existe.
-    is_sim: Mapped[bool] = mapped_column(default=False, server_default='false')
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         init=False,
@@ -89,3 +86,9 @@ class Aeronave(Base):
     proj: Mapped['ProjetoAnv'] = relationship(
         'ProjetoAnv', lazy='joined', init=False
     )
+
+    @property
+    def is_sim(self) -> bool:
+        """A marca de simulador é do projeto. Em SQL, junte `ProjetoAnv`
+        e filtre por `ProjetoAnv.is_sim`."""
+        return self.proj.is_sim

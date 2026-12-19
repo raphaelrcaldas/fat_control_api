@@ -234,3 +234,30 @@ async def test_anv_inativa_so_aparece_se_voou_no_ano(
 
     ativa_zerada = next(i for i in data['items'] if i['matricula'] == '2850')
     assert ativa_zerada['total_tvoo'] == 0
+
+
+async def test_aeronave_de_projeto_simulador_fica_fora(
+    client, session, refs, token
+):
+    """O simulador é do projeto S8, que a '11gt' também opera: a '2859'
+    é da frota dela, mas não é aeronave e não entra no quadro."""
+    session.add_all([
+        Aeronave(matricula='2850', active=True, sit='DI', obs=None),
+        Aeronave(
+            matricula='2859', active=True, sit='DI', obs=None, projeto='S8'
+        ),
+    ])
+    missao = Missao(titulo=None, obs=None, uae='11gt')
+    session.add(missao)
+    await session.flush()
+
+    await _mk_etapa(session, missao.id, anv='2850', tvoo_min=60, oi=refs)
+    await _mk_etapa(session, missao.id, anv='2859', tvoo_min=120, oi=refs)
+    await session.commit()
+
+    resp = await client.get(URL, params={'ano_ref': ANO}, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    data = resp.json()['data']
+
+    assert {i['matricula'] for i in data['items']} == {'2850'}
+    assert data['total_tvoo'] == 60
