@@ -21,6 +21,8 @@ def _id_valido(v: str) -> str:
 class ProjetoCreate(BaseModel):
     id_projeto: str
     modelo: str = Field(min_length=1, max_length=20)
+    # Só na criação: `ProjetoUpdate` não tem o campo (ver o model).
+    is_sim: bool = False
 
     _normaliza = field_validator('id_projeto', 'modelo', mode='before')(
         _caixa_alta
@@ -29,8 +31,9 @@ class ProjetoCreate(BaseModel):
 
 
 class ProjetoUpdate(BaseModel):
-    # O id é a PK e não se renomeia: `id_projeto` no corpo é 422, não um
-    # 200 que ignora o campo em silêncio.
+    # O id é a PK e não se renomeia, e `is_sim` só se define na criação:
+    # qualquer dos dois no corpo é 422, não um 200 que ignora o campo em
+    # silêncio.
     model_config = ConfigDict(extra='forbid')
 
     modelo: str = Field(min_length=1, max_length=20)
@@ -41,6 +44,7 @@ class ProjetoUpdate(BaseModel):
 class ProjetoOut(BaseModel):
     id_projeto: str
     modelo: str
+    is_sim: bool
 
     model_config = ConfigDict(from_attributes=True)
 

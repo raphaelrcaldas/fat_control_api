@@ -280,6 +280,28 @@ async def test_patch_trip_projeto_de_outra_org_400(
     assert trip.proj == 'kc-390'
 
 
+async def test_patch_trip_projeto_de_simulador_400(
+    client, session, users, token
+):
+    """'sim kc-390' é operado pela '11gt', mas é projeto de simulador."""
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.patch(
+        f'/ops/trips/{trip.id}',
+        headers=_auth(token),
+        json={'proj': 'sim kc-390'},
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto de simulador não pode ser atribuído a tripulante'
+    )
+    await session.refresh(trip)
+    assert trip.proj == 'kc-390'
+
+
 @pytest.mark.parametrize(
     'corpo',
     [

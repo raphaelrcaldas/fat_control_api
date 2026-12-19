@@ -71,13 +71,17 @@ async def create_aeronave(
             detail='Aeronave com esta matrícula já existe',
         )
 
-    # O projeto precisa ser operado pela org ativa.
-    autorizado = await session.scalar(
-        _projetos_da_org(active_org).where(
-            TenantProjeto.projeto == aeronave.projeto
+    # O projeto precisa ser operado pela org ativa, e a marca de simulador
+    # vem dele: o `is_sim` do corpo é ignorado.
+    projeto_is_sim = await session.scalar(
+        select(ProjetoAnv.is_sim)
+        .join(TenantProjeto, TenantProjeto.projeto == ProjetoAnv.id_projeto)
+        .where(
+            TenantProjeto.uae == active_org,
+            ProjetoAnv.id_projeto == aeronave.projeto,
         )
     )
-    if not autorizado:
+    if projeto_is_sim is None:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Projeto não disponível para a organização',
@@ -88,7 +92,7 @@ async def create_aeronave(
         active=aeronave.active,
         sit=aeronave.sit,
         obs=aeronave.obs,
-        is_sim=aeronave.is_sim,
+        is_sim=projeto_is_sim,
         projeto=aeronave.projeto,
     )
 
@@ -172,14 +176,16 @@ async def list_aeronaves(
 async def list_org_projetos(session: Session, active_org: ActiveOrg):
     """Projetos operados pela org ativa (opções do formulário)."""
     rows = await session.execute(
-        select(ProjetoAnv.id_projeto, ProjetoAnv.modelo)
+        select(ProjetoAnv.id_projeto, ProjetoAnv.modelo, ProjetoAnv.is_sim)
         .join(TenantProjeto, TenantProjeto.projeto == ProjetoAnv.id_projeto)
         .where(TenantProjeto.uae == active_org)
         .order_by(ProjetoAnv.modelo)
     )
     return success_response(
         data=[
-            ProjetoAnvOut(id_projeto=r.id_projeto, modelo=r.modelo)
+            ProjetoAnvOut(
+                id_projeto=r.id_projeto, modelo=r.modelo, is_sim=r.is_sim
+            )
             for r in rows
         ],
     )
@@ -237,7 +243,9 @@ async def update_aeronave(
             detail='Aeronave não encontrada',
         )
 
-    dados = aeronave.model_dump(exclude_unset=True)
+    # `is_sim` é do projeto: aceito no corpo (client publicado ainda o
+    # envia) e ignorado.
+    dados = aeronave.model_dump(exclude_unset=True, exclude={'is_sim'})
 
     for key, value in dados.items():
         setattr(db_aeronave, key, value)

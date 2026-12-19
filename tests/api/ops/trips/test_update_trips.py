@@ -498,6 +498,29 @@ async def test_update_trip_projeto_inexistente_400(
     )
 
 
+async def test_update_trip_projeto_de_simulador_400_e_preserva(
+    client, session, users, token
+):
+    """'sim kc-390' é operado pela '11gt', mas é projeto de simulador."""
+    user, _ = users
+    trip = await _mk_trip(session, user)
+
+    response = await client.put(
+        f'/ops/trips/{trip.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_put_payload(trig='bbb', proj='sim kc-390'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto de simulador não pode ser atribuído a tripulante'
+    )
+    db = await _reler(session, trip.id)
+    assert (db.trig, db.proj) == ('AAA', 'kc-390')
+    assert await _logs(session, trip.id) == []
+
+
 async def test_update_trip_trigrama_de_outra_org_nao_conflita(
     client, session, users, token
 ):

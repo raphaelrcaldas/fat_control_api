@@ -52,6 +52,7 @@ async def list_projetos(session: Session):
             ProjetoAdminOut(
                 id_projeto=p.id_projeto,
                 modelo=p.modelo,
+                is_sim=p.is_sim,
                 tenants=tenants_por_projeto.get(p.id_projeto, []),
             )
             for p in projetos
@@ -72,7 +73,9 @@ async def create_projeto(body: ProjetoCreate, session: Session):
             detail='Já existe um projeto com este identificador',
         )
 
-    projeto = ProjetoAnv(id_projeto=body.id_projeto, modelo=body.modelo)
+    projeto = ProjetoAnv(
+        id_projeto=body.id_projeto, modelo=body.modelo, is_sim=body.is_sim
+    )
     session.add(projeto)
     try:
         await session.commit()

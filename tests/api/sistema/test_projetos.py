@@ -6,8 +6,9 @@ Sistema, `active_org` NULL — a fixture `token_sistema`) acessa; o admin de
 unidade (`token`, admin escopado na '11gt') e quem não tem permissão
 (`token_sem_perm`) recebem 403 `SCOPE_FORBIDDEN`, inclusive no GET.
 
-Seed: 'C8' (KC-390) e 'C1' (C-130), ambos associados a um tenant
-em `tenant_projetos`. Os ids/modelos criados aqui são novos (`Z9`, `Y9`...).
+Seed: 'C8' (KC-390), 'S8' (simulador do KC-390) e 'C1' (C-130), todos
+associados a um tenant em `tenant_projetos`. Os ids/modelos criados aqui
+são novos (`Z9`, `Y9`...).
 A caixa do modelo seedado não é comparada com literal: a migration ainda o
 grava em minúsculas, diferente de produção (ver `docs/ai/notes/dominio.md`),
 então os asserts comparam o modelo lido antes com o lido depois.
@@ -202,6 +203,7 @@ async def test_list_projetos_sem_associacao_tenants_vazio(
     assert por_id[NOVO_ID] == {
         'id_projeto': NOVO_ID,
         'modelo': NOVO_MODELO,
+        'is_sim': False,
         'tenants': [],
     }
 
@@ -250,9 +252,26 @@ async def test_create_projeto_ok(client, session, token_sistema):
     assert response.status_code == HTTPStatus.CREATED
     body = response.json()
     assert body['message'] == 'Projeto cadastrado com sucesso'
-    assert body['data'] == {'id_projeto': NOVO_ID, 'modelo': NOVO_MODELO}
+    assert body['data'] == {
+        'id_projeto': NOVO_ID,
+        'modelo': NOVO_MODELO,
+        'is_sim': False,
+    }
     projeto = await _projeto(session, NOVO_ID)
     assert projeto.modelo == NOVO_MODELO
+    assert projeto.is_sim is False
+
+
+async def test_create_projeto_de_simulador(client, session, token_sistema):
+    response = await client.post(
+        '/projetos/',
+        json={'id_projeto': NOVO_ID, 'modelo': NOVO_MODELO, 'is_sim': True},
+        headers=bearer(token_sistema),
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()['data']['is_sim'] is True
+    assert (await _projeto(session, NOVO_ID)).is_sim is True
 
 
 async def test_create_projeto_normaliza_caixa_alta_e_espacos(
@@ -268,6 +287,7 @@ async def test_create_projeto_normaliza_caixa_alta_e_espacos(
     assert response.json()['data'] == {
         'id_projeto': 'Z9',
         'modelo': 'KC-777',
+        'is_sim': False,
     }
     assert (await _projeto(session, 'Z9')).modelo == 'KC-777'
     assert await _projeto(session, 'z9') is None
@@ -396,7 +416,11 @@ async def test_update_projeto_ok_normaliza_caixa_alta(
     assert response.status_code == HTTPStatus.OK
     body = response.json()
     assert body['message'] == 'Projeto atualizado com sucesso'
-    assert body['data'] == {'id_projeto': NOVO_ID, 'modelo': 'NOVO-MODELO'}
+    assert body['data'] == {
+        'id_projeto': NOVO_ID,
+        'modelo': 'NOVO-MODELO',
+        'is_sim': False,
+    }
     assert (await _projeto(session, NOVO_ID)).modelo == 'NOVO-MODELO'
 
 
@@ -431,6 +455,23 @@ async def test_update_projeto_id_projeto_no_corpo_422_e_nada_renomeado(
     assert (await _projeto(session, NOVO_ID)).modelo == NOVO_MODELO
 
 
+async def test_update_projeto_is_sim_no_corpo_422_e_nada_muda(
+    client, session, token_sistema, projeto_novo
+):
+    """A marca de simulador só se define na criação: trocá-la
+    reclassificaria o histórico. `is_sim` no corpo é 422, não ignorado."""
+    response = await client.put(
+        f'/projetos/{NOVO_ID}',
+        json={'modelo': 'X', 'is_sim': True},
+        headers=bearer(token_sistema),
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'body.is_sim' in response.json()['errors']
+    projeto = await _projeto(session, NOVO_ID)
+    assert (projeto.modelo, projeto.is_sim) == (NOVO_MODELO, False)
+
+
 async def test_update_projeto_acha_id_em_minusculas_na_url(
     client, session, token_sistema, projeto_novo
 ):
@@ -445,6 +486,7 @@ async def test_update_projeto_acha_id_em_minusculas_na_url(
     assert response.json()['data'] == {
         'id_projeto': NOVO_ID,
         'modelo': 'NOVO-MODELO',
+        'is_sim': False,
     }
     assert (await _projeto(session, NOVO_ID)).modelo == 'NOVO-MODELO'
 

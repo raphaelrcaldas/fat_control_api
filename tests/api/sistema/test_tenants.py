@@ -9,9 +9,9 @@ Contrato fixado aqui:
   permissão (`token_sem_perm`) levam 403 `SCOPE_FORBIDDEN`; sem token, 401.
 
 Escritas usam siglas novas (`zzt*`) para não mexer nos tenants do seed, que
-são referenciados por usuários, tripulantes e aeronaves; o seed ('11gt'→C8,
-'1gt'→C1) serve de testemunha de que nada vazou para outro tenant. O client
-de teste compartilha a sessão: as leituras de verificação usam
+são referenciados por usuários, tripulantes e aeronaves; o seed ('11gt'→C8
+e S8, '1gt'→C1) serve de testemunha de que nada vazou para outro tenant.
+O client de teste compartilha a sessão: as leituras de verificação usam
 `populate_existing` para não confundir identity map com banco.
 """
 
@@ -321,7 +321,7 @@ async def test_delete_ok_remove_tenant_e_associacoes_mas_nao_a_org(
     assert await projetos_de(session, TEN) == []
     assert await session.get(Organizacao, TEN) is not None
     # testemunha: tenants do seed intactos
-    assert await projetos_de(session, '11gt') == ['C8']
+    assert await projetos_de(session, '11gt') == ['C8', 'S8']
 
 
 async def test_list_projetos(client, session, cenario, token_sistema):
@@ -331,7 +331,11 @@ async def test_list_projetos(client, session, cenario, token_sistema):
 
     assert response.status_code == HTTPStatus.OK
     assert response.json()['data'] == [
-        {'id_projeto': 'C8', 'modelo': await modelo_de(session, 'C8')}
+        {
+            'id_projeto': 'C8',
+            'modelo': await modelo_de(session, 'C8'),
+            'is_sim': False,
+        }
     ]
 
 
@@ -369,7 +373,11 @@ async def test_list_projetos_ordenado_por_modelo_e_isolado_por_tenant(
     ]
     # o tenant do seed só enxerga o próprio projeto
     assert seed.json()['data'] == [
-        {'id_projeto': 'C1', 'modelo': await modelo_de(session, 'C1')}
+        {
+            'id_projeto': 'C1',
+            'modelo': await modelo_de(session, 'C1'),
+            'is_sim': False,
+        }
     ]
 
 
@@ -386,10 +394,11 @@ async def test_add_projeto_ok(client, session, cenario, token_sistema):
     assert body['data'] == {
         'id_projeto': 'C1',
         'modelo': await modelo_de(session, 'C1'),
+        'is_sim': False,
     }
     assert await projetos_de(session, TEN) == ['C1', 'C8']
     # não vaza para o tenant do seed
-    assert await projetos_de(session, '11gt') == ['C8']
+    assert await projetos_de(session, '11gt') == ['C8', 'S8']
 
 
 async def test_add_projeto_normaliza_caixa_do_id(
@@ -418,7 +427,7 @@ async def test_remove_projeto_ok_so_do_tenant_alvo(
     assert response.json()['message'] == 'Projeto desassociado com sucesso'
     assert await projetos_de(session, TEN) == []
     # C8 continua associado à '11gt'
-    assert await projetos_de(session, '11gt') == ['C8']
+    assert await projetos_de(session, '11gt') == ['C8', 'S8']
 
 
 async def test_remove_projeto_acha_id_em_minusculas_na_url(
@@ -430,7 +439,7 @@ async def test_remove_projeto_acha_id_em_minusculas_na_url(
 
     assert response.status_code == HTTPStatus.OK
     assert await projetos_de(session, TEN) == []
-    assert await projetos_de(session, '11gt') == ['C8']
+    assert await projetos_de(session, '11gt') == ['C8', 'S8']
 
 
 # ---------------------------------------------------------------- erros

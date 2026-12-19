@@ -3,9 +3,9 @@ Testes para os endpoints CRUD de Aeronaves (/ops/aeronaves/).
 
 O escopo é multi-tenant: a org só enxerga/cadastra a frota dos projetos
 que opera (via `tenant_projetos`). Nos testes, '11gt' opera o kc-390 (C8)
-e '1gt' opera o c-130 (C1). As rotas de escrita exigem permissão na org
-ativa (token); as de leitura bastam org ativa e usuário ativo
-(token_sem_perm).
+e o simulador dele (S8, projeto com `is_sim`), e '1gt' opera o c-130
+(C1). As rotas de escrita exigem permissão na org ativa (token); as de
+leitura bastam org ativa e usuário ativo (token_sem_perm).
 """
 
 from http import HTTPStatus
@@ -44,6 +44,45 @@ async def test_create_aeronave_success(client, token):
     assert data['data']['sit'] == 'DI'
     assert data['data']['projeto'] == 'C8'
     assert data['data']['proj']['modelo'] == 'kc-390'
+
+
+@pytest.mark.parametrize('extra', [{}, {'is_sim': False}])
+async def test_create_aeronave_projeto_de_simulador_sai_simulador(
+    client, token, extra
+):
+    """`is_sim` vem do projeto: aeronave de S8 é simulador, com o campo
+    ausente do corpo ou com `is_sim: False` (o corpo é ignorado)."""
+    response = await client.post(
+        '/ops/aeronaves/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'matricula': '2862', 'sit': 'DI', 'projeto': 'S8', **extra},
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()['data']['is_sim'] is True
+
+
+async def test_create_aeronave_is_sim_do_corpo_ignorado(
+    client, session, token
+):
+    """O `is_sim` do corpo não vale: aeronave de C8 nunca é simulador."""
+    response = await client.post(
+        '/ops/aeronaves/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'matricula': '2863',
+            'sit': 'DI',
+            'projeto': 'C8',
+            'is_sim': True,
+        },
+    )
+
+    assert response.status_code == HTTPStatus.CREATED
+    assert response.json()['data']['is_sim'] is False
+    gravada = await session.scalar(
+        select(Aeronave.is_sim).where(Aeronave.matricula == '2863')
+    )
+    assert gravada is False
 
 
 async def test_create_aeronave_with_obs(client, token):
@@ -412,7 +451,10 @@ async def test_list_org_projetos_success(client, token_sem_perm):
     data = response.json()
 
     assert data['status'] == 'success'
-    assert data['data'] == [{'id_projeto': 'C8', 'modelo': 'kc-390'}]
+    assert data['data'] == [
+        {'id_projeto': 'C8', 'modelo': 'kc-390', 'is_sim': False},
+        {'id_projeto': 'S8', 'modelo': 'sim kc-390', 'is_sim': True},
+    ]
 
 
 # ========================================
@@ -516,6 +558,23 @@ async def test_update_aeronave_projeto_imutavel(
 
     await session.refresh(aeronave)
     assert aeronave.projeto == 'C8'
+
+
+async def test_update_aeronave_is_sim_aceito_e_ignorado(
+    client, session, token, aeronave
+):
+    """O client publicado ainda envia `is_sim`: 200, sem efeito. A marca é
+    do projeto."""
+    response = await client.put(
+        f'/ops/aeronaves/{aeronave.matricula}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'is_sim': True},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['data']['is_sim'] is False
+    await session.refresh(aeronave)
+    assert aeronave.is_sim is False
 
 
 @pytest.mark.parametrize('campo', ['sit', 'active', 'is_sim'])

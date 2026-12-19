@@ -156,14 +156,17 @@ async def list_tenant_projetos(organizacao_id: str, session: Session):
         )
 
     rows = await session.execute(
-        select(ProjetoAnv.id_projeto, ProjetoAnv.modelo)
+        select(ProjetoAnv.id_projeto, ProjetoAnv.modelo, ProjetoAnv.is_sim)
         .join(TenantProjeto, TenantProjeto.projeto == ProjetoAnv.id_projeto)
         .where(TenantProjeto.uae == organizacao_id)
         .order_by(ProjetoAnv.modelo)
     )
     return success_response(
         data=[
-            ProjetoOut(id_projeto=r.id_projeto, modelo=r.modelo) for r in rows
+            ProjetoOut(
+                id_projeto=r.id_projeto, modelo=r.modelo, is_sim=r.is_sim
+            )
+            for r in rows
         ]
     )
 

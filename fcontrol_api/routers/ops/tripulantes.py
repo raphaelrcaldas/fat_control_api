@@ -98,19 +98,25 @@ async def create_trip(
         )
 
     # `tripulantes.proj` é FK para `projetos_anvs.modelo` e a org só opera
-    # os projetos associados em tenant_projetos.
-    proj_autorizado = await session.scalar(
-        select(ProjetoAnv.modelo)
+    # os projetos associados em tenant_projetos. Projeto de simulador é
+    # frota, não habilitação: não se atribui a tripulante.
+    proj_is_sim = await session.scalar(
+        select(ProjetoAnv.is_sim)
         .join(TenantProjeto, TenantProjeto.projeto == ProjetoAnv.id_projeto)
         .where(
             TenantProjeto.uae == active_org,
             ProjetoAnv.modelo == trip.proj,
         )
     )
-    if not proj_autorizado:
+    if proj_is_sim is None:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Projeto não disponível para a organização',
+        )
+    if proj_is_sim:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Projeto de simulador não pode ser atribuído a tripulante',
         )
 
     tripulante = Tripulante(
@@ -428,18 +434,23 @@ async def update_trip(
             detail='Função não operada pela organização',
         )
 
-    proj_autorizado = await session.scalar(
-        select(ProjetoAnv.modelo)
+    proj_is_sim = await session.scalar(
+        select(ProjetoAnv.is_sim)
         .join(TenantProjeto, TenantProjeto.projeto == ProjetoAnv.id_projeto)
         .where(
             TenantProjeto.uae == active_org,
             ProjetoAnv.modelo == trip.proj,
         )
     )
-    if not proj_autorizado:
+    if proj_is_sim is None:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Projeto não disponível para a organização',
+        )
+    if proj_is_sim:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Projeto de simulador não pode ser atribuído a tripulante',
         )
 
     before_patch: dict = {}
@@ -551,8 +562,8 @@ async def patch_trip(
             )
 
     if 'proj' in patch:
-        proj_autorizado = await session.scalar(
-            select(ProjetoAnv.modelo)
+        proj_is_sim = await session.scalar(
+            select(ProjetoAnv.is_sim)
             .join(
                 TenantProjeto,
                 TenantProjeto.projeto == ProjetoAnv.id_projeto,
@@ -562,10 +573,17 @@ async def patch_trip(
                 ProjetoAnv.modelo == patch['proj'],
             )
         )
-        if not proj_autorizado:
+        if proj_is_sim is None:
             raise HTTPException(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail='Projeto não disponível para a organização',
+            )
+        if proj_is_sim:
+            raise HTTPException(
+                status_code=HTTPStatus.BAD_REQUEST,
+                detail=(
+                    'Projeto de simulador não pode ser atribuído a tripulante'
+                ),
             )
 
     before_patch: dict = {}

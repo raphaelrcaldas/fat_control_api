@@ -9,6 +9,7 @@ SitAeronave = Literal['DI', 'DO', 'IN', 'IS']
 class ProjetoAnvOut(BaseModel):
     id_projeto: str
     modelo: str
+    is_sim: bool
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -26,6 +27,8 @@ class AeronaveCreate(BaseModel):
     active: bool = True
     sit: SitAeronave
     obs: str | None = None
+    # Ignorado: a marca vem do projeto. Fica no schema para o client
+    # publicado, que ainda o envia, não receber 422.
     is_sim: bool = False
     projeto: str = Field(min_length=2, max_length=2)
 
@@ -41,6 +44,8 @@ class AeronaveUpdate(BaseModel):
     active: bool | None = None
     sit: SitAeronave | None = None
     obs: str | None = None
+    # Aceito e ignorado pela rota (a marca é do projeto); com
+    # `extra='forbid'`, removê-lo daria 422 ao client publicado.
     is_sim: bool | None = None
 
     model_config = ConfigDict(extra='forbid')

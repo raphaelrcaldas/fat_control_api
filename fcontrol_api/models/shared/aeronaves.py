@@ -19,6 +19,10 @@ class ProjetoAnv(Base):
     modelo: Mapped[str] = mapped_column(
         String(20), nullable=False, unique=True
     )
+    # Projeto de simulador: marcado só na criação e imutável depois, porque
+    # trocá-lo reclassificaria o histórico (horas por aeronave, relatórios
+    # de voo) e divergiria de `Missao.is_simulador`, gravado na missão.
+    is_sim: Mapped[bool] = mapped_column(default=False, server_default='false')
 
 
 class TenantProjeto(Base):
@@ -72,7 +76,9 @@ class Aeronave(Base):
         default='C8',
         server_default='C8',
     )
-    is_sim: Mapped[bool] = mapped_column(default=False)
+    # Cópia de `ProjetoAnv.is_sim`, gravada na criação. O `server_default`
+    # cobre o intervalo em que a coluna deixa de ser mapeada e ainda existe.
+    is_sim: Mapped[bool] = mapped_column(default=False, server_default='false')
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         init=False,

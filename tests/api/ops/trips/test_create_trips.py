@@ -478,6 +478,28 @@ async def test_create_trip_projeto_inexistente_400_e_nao_grava(
     assert await _trips_do_usuario(session, user.id) == []
 
 
+async def test_create_trip_projeto_de_simulador_400_e_nao_grava(
+    client, session, token
+):
+    """'sim kc-390' é operado pela '11gt', mas é projeto de simulador."""
+    user = UserFactory()
+    session.add(user)
+    await session.commit()
+
+    response = await client.post(
+        '/ops/trips/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=_payload(user.id, proj='sim kc-390'),
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert (
+        response.json()['message']
+        == 'Projeto de simulador não pode ser atribuído a tripulante'
+    )
+    assert await _trips_do_usuario(session, user.id) == []
+
+
 async def test_create_trip_trigrama_de_outra_org_nao_conflita(
     client, session, token
 ):
