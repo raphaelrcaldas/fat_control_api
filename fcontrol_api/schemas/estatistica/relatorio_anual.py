@@ -44,8 +44,37 @@ class TripulanteRelatorio(BaseModel):
     trig: str
 
 
+class ProjetoAnual(BaseModel):
+    """Totais do ano num projeto: horas no ano do cadastro + etapas.
+
+    As horas no ano do cadastro não têm regime: entram em `tvoo` e
+    `sem_regime`. Só agregados, inclusive de outras organizações.
+    """
+
+    projeto: str
+    modelo: str
+    is_sim: bool
+    tvoo: int = 0
+    diurno: int = 0
+    noturno: int = 0
+    nvg: int = 0
+    sem_regime: int = 0
+    ultimo_voo: date | None = None
+
+
 class RelatorioAnual(BaseModel):
+    """Quadros e totais por projeto somam todas as organizações da pessoa.
+
+    `data_cadastro` é a do cadastro de horas anteriores, de qualquer ano
+    (`None` sem cadastro): as horas no ano dele só entram quando
+    `data_cadastro.year == ano`. Em ano anterior ao do cadastro,
+    `por_projeto` é `None` e `por_projeto_motivo` diz por quê.
+    """
+
     ano: int
     tripulante: TripulanteRelatorio
     aeronaves: ResumoAnual
     simuladores: ResumoAnual
+    por_projeto: list[ProjetoAnual] | None
+    por_projeto_motivo: str | None = None
+    data_cadastro: date | None = None

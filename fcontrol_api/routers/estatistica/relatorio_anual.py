@@ -1,7 +1,6 @@
-from datetime import date, datetime
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Annotated
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import select
@@ -21,16 +20,19 @@ from fcontrol_api.security import (
     ensure_org_permission_or_owner,
     get_current_user,
 )
-from fcontrol_api.services.relatorio_anual import EtapaApurada, apurar_resumo
-from fcontrol_api.services.relatorio_tripulante import consultar_etapas
+from fcontrol_api.services.horas_voo import etapas_da_pessoa, janela_do_ano
+from fcontrol_api.services.relatorio_anual import (
+    EtapaApurada,
+    apurar_por_projeto,
+    apurar_resumo,
+    somar_saldo,
+)
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 router = APIRouter(prefix='/tripulantes', tags=['estatistica'])
-
-FUSO_LOCAL = ZoneInfo('America/Sao_Paulo')
 
 
 @router.get('/{trip_id}/relatorio-anual')
@@ -43,7 +45,10 @@ async def get_relatorio_anual(
 ) -> ApiResponse[RelatorioAnual]:
     """Relatorio individual com acesso dono-ou-permissao na org ativa.
 
-    Etapas com data posterior a hoje (dia local) ficam fora de tudo.
+    Quem pode ver segue a org ativa; as horas sao da pessoa, em todas as
+    organizacoes, so como agregados. A fronteira do ano vem do cadastro de
+    horas anteriores (`janela_do_ano`). Etapas com data posterior a hoje
+    (dia UTC, como a data da etapa) ficam fora de tudo.
     """
     trip = await session.scalar(
         select(Tripulante).where(
@@ -65,16 +70,28 @@ async def get_relatorio_anual(
         trip.user_id,
     )
 
-    hoje = datetime.now(FUSO_LOCAL).date()
+    hoje = datetime.now(UTC).date()
     ref_ano = ano if ano is not None else hoje.year
     # Voo que ainda nao ocorreu nao compoe horas nem "ultimo voo".
-    fim = min(date(ref_ano, 12, 31), hoje)
-    rows = await session.execute(
-        consultar_etapas(
-            trip.id, active_org, fim, date(ref_ano, 1, 1)
-        ).order_by(Etapa.data, Etapa.id, TripEtapa.func)
-    )
-    etapas = [EtapaApurada(**r._mapping) for r in rows]
+    janela = await janela_do_ano(session, trip.user_id, ref_ano, hoje)
+    rows = (
+        await session.execute(
+            etapas_da_pessoa(
+                trip.user_id, janela.inicio, janela.fim, funcoes_de=active_org
+            ).order_by(Etapa.data, Etapa.id, TripEtapa.func)
+        )
+    ).all()
+    etapas = [
+        EtapaApurada(**{
+            campo: r._mapping[campo]
+            for campo in EtapaApurada.__dataclass_fields__
+        })
+        for r in rows
+    ]
+    aeronaves = apurar_resumo([e for e in etapas if not e.is_simulador])
+    simuladores = apurar_resumo([e for e in etapas if e.is_simulador])
+    for saldo in janela.saldos:
+        somar_saldo((simuladores if saldo.is_sim else aeronaves).total, saldo)
     return success_response(
         data=RelatorioAnual(
             ano=ref_ano,
@@ -86,7 +103,18 @@ async def get_relatorio_anual(
                 nome_guerra=trip.user.nome_guerra,
                 nome_completo=trip.user.nome_completo,
             ),
-            aeronaves=apurar_resumo([e for e in etapas if not e.is_simulador]),
-            simuladores=apurar_resumo([e for e in etapas if e.is_simulador]),
+            aeronaves=aeronaves,
+            simuladores=simuladores,
+            por_projeto=(
+                apurar_por_projeto(rows, janela.saldos)
+                if janela.disponivel
+                else None
+            ),
+            por_projeto_motivo=(
+                None
+                if janela.disponivel
+                else 'Ano anterior à data de cadastro das horas'
+            ),
+            data_cadastro=janela.data_cadastro,
         )
     )
