@@ -384,6 +384,11 @@ class TestRequireAdmin:
 
     async def test_admin_match_is_case_insensitive(self, session):
         user = await make_user(session)
+        # O índice único em `lower(name)` impede um segundo admin: a caixa
+        # diferente vem de renomear o do seed (desfeito pelo rollback).
+        role = await get_or_make_role(session, 'admin')
+        role.name = 'ADMIN'
+        await session.flush()
         await bind_role(session, user, 'ADMIN', org='11gt')
         req = make_request(active_org='11gt')
 

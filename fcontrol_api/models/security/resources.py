@@ -1,4 +1,10 @@
-from sqlalchemy import ForeignKey, Identity, UniqueConstraint
+from sqlalchemy import (
+    ForeignKey,
+    Identity,
+    Index,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from fcontrol_api.models.shared.tenant import Tenant
@@ -67,6 +73,12 @@ class RolePermissions(Base):
 
 class Roles(Base):
     __tablename__ = 'roles'
+    # Sem diferenciar maiúsculas: o bypass de admin compara `lower(name)`,
+    # então um segundo 'Admin' ganharia acesso total.
+    __table_args__ = (
+        Index('uq_roles_name_lower', text('lower(name)'), unique=True),
+        {'schema': 'security'},
+    )
 
     id: Mapped[int] = mapped_column(
         Identity(), init=False, primary_key=True, nullable=False

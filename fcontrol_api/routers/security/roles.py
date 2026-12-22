@@ -2,6 +2,8 @@ from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload, selectinload
@@ -19,8 +21,10 @@ from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.schemas.security.security import (
     PermissionDetailSchema,
     RoleDetailSchema,
+    RoleInput,
     RolePermissionAction,
     RoleSchema,
+    RoleUpdate,
     UserRoleSchema,
     UserRolesUpdate,
     UserWithRole,
@@ -37,6 +41,7 @@ router = APIRouter(prefix='/roles')
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 Scope = Annotated[AdminScope, Depends(get_admin_scope)]
+SystemAdmin = Annotated[User, Depends(require_system_admin)]
 
 # Apenas a role 'admin' pode existir sem organização (escopo de sistema).
 # As demais roles são sempre vinculadas a uma unidade.
@@ -63,6 +68,55 @@ def _snapshot_vinculo(role_name: str, organizacao_id: str | None) -> dict:
     }
 
 
+async def _load_permissions(
+    permission_ids: set[int], session: AsyncSession
+) -> list[Permissions]:
+    result = await session.scalars(
+        select(Permissions).where(Permissions.id.in_(permission_ids))
+    )
+    permissions = list(result.all())
+
+    if len(permissions) != len(permission_ids):
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Permissão não encontrada',
+        )
+
+    return permissions
+
+
+def _snapshot_perfil(
+    name: str, description: str, permissions: list[Permissions]
+) -> dict:
+    return {
+        'name': name,
+        'description': description,
+        'permissions': ', '.join(
+            sorted(f'{p.resource.name}.{p.name}' for p in permissions)
+        ),
+    }
+
+
+async def _lock_editable_role(role_id: int, session: AsyncSession) -> Roles:
+    """Trava o perfil até o commit: serializa edições, exclusão e vínculos."""
+    role = await session.get(
+        Roles, role_id, with_for_update=True, populate_existing=True
+    )
+    if not role:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Perfil não encontrado',
+        )
+
+    if role.name.lower() == SYSTEM_SCOPED_ROLE:
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail='O perfil de administrador não pode ser alterado',
+        )
+
+    return role
+
+
 def _ensure_org_in_scope(
     scope: AdminScope, organizacao_id: str | None
 ) -> None:
@@ -78,7 +132,11 @@ async def _validate_role_scope(
     role_id: int, organizacao_id: str | None, session: AsyncSession
 ) -> Roles:
     """Valida a role e a regra de escopo (NULL só é permitido p/ admin)."""
-    role = await session.get(Roles, role_id)
+    # FOR KEY SHARE espera uma exclusão em andamento e responde 404, em vez
+    # de o vínculo estourar a FK.
+    role = await session.get(
+        Roles, role_id, with_for_update={'read': True, 'key_share': True}
+    )
     if not role:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
@@ -499,6 +557,157 @@ async def delete_user_role(
     await session.commit()
 
     return success_response(message='Perfil deletado com sucesso')
+
+
+@router.post(
+    '/',
+    response_model=ApiResponse[int],
+    status_code=HTTPStatus.CREATED,
+)
+async def create_role(body: RoleInput, session: Session, user: SystemAdmin):
+    permissions = await _load_permissions(set(body.permission_ids), session)
+    role = Roles(name=body.name, description=body.description)
+
+    # O índice único decide o nome repetido, inclusive em corrida.
+    try:
+        async with session.begin_nested():
+            session.add(role)
+    except IntegrityError as exc:
+        if 'uq_roles_name_lower' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Já existe um perfil com esse nome',
+        )
+
+    for permission in permissions:
+        session.add(
+            RolePermissions(role_id=role.id, permission_id=permission.id)
+        )
+
+    await log_user_action(
+        session=session,
+        user_id=user.id,
+        action='create',
+        resource='roles',
+        resource_id=role.id,
+        before=None,
+        after=_snapshot_perfil(body.name, body.description, permissions),
+    )
+
+    await session.commit()
+
+    return success_response(data=role.id, message='Perfil criado com sucesso')
+
+
+@router.put('/{role_id}', response_model=ApiResponse[None])
+async def update_role(
+    role_id: int, body: RoleUpdate, session: Session, user: SystemAdmin
+):
+    role = await _lock_editable_role(role_id, session)
+    novas = await _load_permissions(set(body.permission_ids), session)
+
+    atuais = {rp.permission_id: rp for rp in role.permissions}
+    novas_ids = {p.id for p in novas}
+
+    if atuais.keys() != set(body.permission_ids_atuais):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                'As permissões deste perfil mudaram. '
+                'Feche, abra de novo e revise.'
+            ),
+        )
+
+    before = _snapshot_perfil(
+        role.name,
+        role.description,
+        [rp.permission for rp in atuais.values()],
+    )
+    after = _snapshot_perfil(body.name, body.description, novas)
+
+    if before == after and atuais.keys() == novas_ids:
+        return success_response(message='Perfil atualizado com sucesso')
+
+    try:
+        async with session.begin_nested():
+            role.name = body.name
+            role.description = body.description
+    except IntegrityError as exc:
+        if 'uq_roles_name_lower' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Já existe um perfil com esse nome',
+        )
+
+    for permission_id, rp in atuais.items():
+        if permission_id not in novas_ids:
+            await session.delete(rp)
+
+    for permission_id in novas_ids - atuais.keys():
+        session.add(
+            RolePermissions(role_id=role_id, permission_id=permission_id)
+        )
+
+    await log_user_action(
+        session=session,
+        user_id=user.id,
+        action='update',
+        resource='roles',
+        resource_id=role_id,
+        before=before,
+        after=after,
+    )
+
+    await session.commit()
+
+    return success_response(message='Perfil atualizado com sucesso')
+
+
+@router.delete('/{role_id}', response_model=ApiResponse[None])
+async def delete_role(role_id: int, session: Session, user: SystemAdmin):
+    role = await _lock_editable_role(role_id, session)
+
+    militares = await session.scalar(
+        select(func.count(UserRole.user_id.distinct())).where(
+            UserRole.role_id == role_id
+        )
+    )
+    if militares:
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                f'Perfil em uso por {militares} militar(es). Retire-o deles '
+                'em Acessos, no contexto da unidade, antes de excluir.'
+            ),
+        )
+
+    before = _snapshot_perfil(
+        role.name,
+        role.description,
+        [rp.permission for rp in role.permissions],
+    )
+
+    for rp in role.permissions:
+        await session.delete(rp)
+    await session.delete(role)
+
+    # `after` vazio em vez de None, como na remoção de vínculo: o histórico
+    # monta o diff pelas chaves de `after`.
+    await log_user_action(
+        session=session,
+        user_id=user.id,
+        action='delete',
+        resource='roles',
+        resource_id=role_id,
+        before=before,
+        after=dict.fromkeys(before, ''),
+    )
+
+    await session.commit()
+
+    return success_response(message='Perfil excluído com sucesso')
 
 
 @router.post(

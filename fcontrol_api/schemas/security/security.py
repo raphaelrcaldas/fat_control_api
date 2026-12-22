@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from fcontrol_api.schemas.users import UserPublic
 
@@ -58,6 +58,26 @@ class RoleSchema(BaseModel):
 
 class RoleDetailSchema(RoleSchema):
     permissions: list[PermissionDetailSchema]
+
+
+class RoleInput(BaseModel):
+    # Sem vírgula: o seletor de organização lista os perfis separados por ela.
+    name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=50,
+            pattern=r'^[^,]*$',
+        ),
+    ]
+    description: str
+    permission_ids: list[int]
+
+
+class RoleUpdate(RoleInput):
+    # O que a tela mostrava: se o banco divergir, a gravação é recusada.
+    permission_ids_atuais: list[int]
 
 
 class UserRoleSchema(BaseModel):
