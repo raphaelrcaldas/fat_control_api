@@ -22,6 +22,7 @@ from typing import Literal
 from sqlalchemy import Select, or_, select
 from sqlalchemy import func as sql_func
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from fcontrol_api.models.estatistica.etapa import (
     Etapa,
@@ -209,6 +210,101 @@ async def calcular_horas(
                 'disponivel', data_cadastro, projetos[uid]
             )
     return resultado
+
+
+async def horas_no_ano_por_tripulante(
+    session: AsyncSession,
+    trip_ids: Collection[int],
+    ano: int,
+    hoje: date,
+    *,
+    posicoes: Collection[str] | None,
+    com_saldo: bool,
+) -> dict[int, int]:
+    """Minutos no ano da pessoa de cada vínculo, no projeto dele.
+
+    Consumidor: Pau de Sebo. Soma as etapas reais (sem simulador) de `ano`
+    até `hoje`, a partir da data do cadastro, voadas pela pessoa — por
+    qualquer vínculo, em qualquer organização — em aeronave do projeto do
+    tripulante pedido e numa das `posicoes` a bordo (`None` = todas). Com
+    `com_saldo`, mais o `min_ano` desse projeto, se o cadastro é de `ano`.
+    Uma entrada para cada `trip_id` pedido (0 quando nada), numa consulta.
+    """
+    ids = list(dict.fromkeys(trip_ids))
+    if not ids:
+        return {}
+
+    jan1, dez31 = date(ano, 1, 1), date(ano, 12, 31)
+    alvo = (
+        select(
+            Tripulante.id.label('trip_id'),
+            Tripulante.user_id,
+            ProjetoAnv.id_projeto.label('projeto'),
+        )
+        .join(ProjetoAnv, ProjetoAnv.modelo == Tripulante.proj)
+        .where(Tripulante.id.in_(ids))
+        .cte('alvo')
+    )
+    vinculo = aliased(Tripulante)
+    filtros = [
+        Etapa.data >= jan1,
+        Etapa.data <= min(dez31, hoje),
+        Missao.is_simulador.is_(False),
+        or_(
+            HorasAntCadastro.data_cadastro.is_(None),
+            Etapa.data >= HorasAntCadastro.data_cadastro,
+        ),
+    ]
+    if posicoes is not None:
+        filtros.append(TripEtapa.func_bordo.in_(posicoes))
+    # Deduplicação ANTES da soma, como em `calcular_horas`: a etapa com a
+    # pessoa a bordo por dois vínculos é uma linha só.
+    pares = (
+        select(alvo.c.trip_id, Etapa.id, Etapa.tvoo)
+        .select_from(alvo)
+        .join(vinculo, vinculo.user_id == alvo.c.user_id)
+        .join(TripEtapa, TripEtapa.trip_id == vinculo.id)
+        .join(Etapa, Etapa.id == TripEtapa.etapa_id)
+        .join(Missao, Missao.id == Etapa.missao_id)
+        .join(
+            Aeronave,
+            (Aeronave.matricula == Etapa.anv)
+            & (Aeronave.projeto == alvo.c.projeto),
+        )
+        .outerjoin(
+            HorasAntCadastro, HorasAntCadastro.user_id == alvo.c.user_id
+        )
+        .where(*filtros)
+        .distinct()
+        .subquery('pares')
+    )
+    etapas = (
+        select(pares.c.trip_id, sql_func.sum(pares.c.tvoo).label('minutos'))
+        .group_by(pares.c.trip_id)
+        .subquery('etapas')
+    )
+    minutos = sql_func.coalesce(etapas.c.minutos, 0)
+    consulta = (
+        select(alvo.c.trip_id)
+        .select_from(alvo)
+        .outerjoin(etapas, etapas.c.trip_id == alvo.c.trip_id)
+    )
+    if com_saldo:
+        consulta = consulta.outerjoin(
+            HorasAntCadastro,
+            (HorasAntCadastro.user_id == alvo.c.user_id)
+            & HorasAntCadastro.data_cadastro.between(jan1, dez31),
+        ).outerjoin(
+            HorasAntLinha,
+            (HorasAntLinha.user_id == HorasAntCadastro.user_id)
+            & (HorasAntLinha.projeto == alvo.c.projeto),
+        )
+        minutos += sql_func.coalesce(HorasAntLinha.min_ano, 0)
+
+    horas = dict.fromkeys(ids, 0)
+    rows = await session.execute(consulta.add_columns(minutos))
+    horas.update(rows.tuples().all())
+    return horas
 
 
 def etapas_da_pessoa(

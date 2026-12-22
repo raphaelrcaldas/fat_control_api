@@ -341,7 +341,6 @@ def _cadastro(data_cadastro='2026-07-01', **linha):
             id='min_ano_com_ultimo_voo_de_outro_ano',
         ),
         pytest.param(_cadastro(ultimo_voo=None), id='min_ano_sem_ultimo_voo'),
-        pytest.param(_cadastro(min_ano=0), id='min_ano_zero_com_voo_no_ano'),
         pytest.param(
             {
                 'data_cadastro': '2026-07-01',
@@ -382,6 +381,8 @@ async def test_cadastro_valido_de_referencia_passa(
             id='data_minima',
         ),
         pytest.param(_cadastro(min_total=3_000_000), id='min_total_teto'),
+        # Voo no ano não obriga a informar horas no ano.
+        pytest.param(_cadastro(min_ano=0), id='min_ano_zero_com_voo_no_ano'),
     ],
 )
 async def test_bordas_aceitas(client, pessoa, token, relogio, corpo):

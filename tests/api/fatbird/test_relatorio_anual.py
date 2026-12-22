@@ -664,6 +664,7 @@ async def test_sem_cadastro_por_projeto_soma_regimes_por_projeto(
             'noturno': 30,
             'nvg': 40,
             'sem_regime': 110,
+            'horas_cadastro': 0,
             'ultimo_voo': f'{ANO}-05-02',
         },
         {
@@ -675,6 +676,7 @@ async def test_sem_cadastro_por_projeto_soma_regimes_por_projeto(
             'noturno': 0,
             'nvg': 0,
             'sem_regime': 0,
+            'horas_cadastro': 0,
             'ultimo_voo': f'{ANO}-03-10',
         },
     ]
@@ -729,7 +731,37 @@ async def test_cadastro_no_ano_corta_etapas_e_soma_horas_no_ano(
         60,
         660,
     )
+    assert c8['horas_cadastro'] == 600
     assert c8['ultimo_voo'] == f'{ANO}-07-01'
+
+
+async def test_horas_cadastro_separa_a_origem_por_projeto(
+    client, session, trip_user, trip_token, refs
+):
+    """`horas_cadastro` é a parcela do cadastro já contida em `tvoo` e
+    `sem_regime`; projeto só com etapas fica zerado."""
+    user, trip = trip_user
+    await cadastrar(
+        session,
+        user.id,
+        date(ANO, 7, 1),
+        ('C8', 60000, 600, date(ANO, 6, 1)),
+    )
+    await etapa(
+        session,
+        refs,
+        trip.id,
+        data=date(ANO, 7, 2),
+        regimes=(('d', 50),),
+    )
+    await etapa(session, refs, trip.id, data=date(ANO, 7, 3), anv='2470')
+    await session.commit()
+
+    data = await relatorio(client, trip.id, trip_token)
+    assert {
+        p['projeto']: (p['tvoo'], p['sem_regime'], p['horas_cadastro'])
+        for p in data['por_projeto']
+    } == {'C1': (120, 120, 0), 'C8': (720, 670, 600)}
 
 
 async def test_horas_no_ano_de_simulador_vao_para_simuladores(
@@ -755,6 +787,7 @@ async def test_horas_no_ano_de_simulador_vao_para_simuladores(
     assert [
         (p['projeto'], p['is_sim'], p['tvoo']) for p in data['por_projeto']
     ] == [('S8', True, 300)]
+    assert data['por_projeto'][0]['horas_cadastro'] == 300
 
 
 async def test_ano_anterior_ao_cadastro_sem_por_projeto_e_quadros_presentes(
@@ -798,9 +831,10 @@ async def test_ano_posterior_ao_cadastro_nao_soma_horas_no_ano(
     assert data['data_cadastro'] == f'{ANO - 1}-07-01'
     assert data['por_projeto_motivo'] is None
     assert data['aeronaves']['total']['tvoo'] == 120
-    assert [(p['projeto'], p['tvoo']) for p in data['por_projeto']] == [
-        ('C8', 120)
-    ]
+    assert [
+        (p['projeto'], p['tvoo'], p['horas_cadastro'])
+        for p in data['por_projeto']
+    ] == [('C8', 120, 0)]
 
 
 async def test_hoje_e_o_dia_utc(

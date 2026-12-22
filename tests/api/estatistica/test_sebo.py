@@ -18,6 +18,10 @@ from sqlalchemy import func, select
 
 from fcontrol_api.models.aeromedica.cartoes import CartaoSaude
 from fcontrol_api.models.estatistica.etapa import Etapa, Missao, TripEtapa
+from fcontrol_api.models.estatistica.horas_anteriores import (
+    HorasAntCadastro,
+    HorasAntLinha,
+)
 from fcontrol_api.models.shared.aeronaves import Aeronave
 from tests.factories import TripFactory, UserFactory
 
@@ -42,7 +46,15 @@ async def _tripulante(session, *, uae='11gt', oper='op'):
 
 
 async def _voo(
-    session, trip, *, data, arr, simulador=False, uae='11gt', func_bordo='1P'
+    session,
+    trip,
+    *,
+    data,
+    arr,
+    simulador=False,
+    uae='11gt',
+    func_bordo='1P',
+    anv='2850',
 ):
     """Missão de uma etapa (decolagem 10:00) com o tripulante a bordo.
 
@@ -59,7 +71,7 @@ async def _voo(
         destino='SBGL',
         dep=time(10, 0),
         arr=arr,
-        anv='2850',
+        anv=anv,
         pousos=1,
         tow=None,
         pax=None,
@@ -80,6 +92,55 @@ async def _voo(
             trip_id=trip.id,
         )
     )
+    await session.flush()
+    return etapa.id
+
+
+async def _tambem_a_bordo(session, etapa_id, trip, *, func_bordo='2P'):
+    """Põe mais um vínculo na tripulação de uma etapa já criada."""
+    session.add(
+        TripEtapa(
+            etapa_id=etapa_id,
+            func='pil',
+            func_bordo=func_bordo,
+            trip_id=trip.id,
+        )
+    )
+    await session.flush()
+
+
+async def _segundo_vinculo(
+    session, trip, *, uae='1gt', proj='kc-390', active=True
+):
+    """A mesma pessoa, também tripulante em outra organização."""
+    outro = TripFactory(
+        user_id=trip.user_id,
+        func='pil',
+        uae=uae,
+        proj=proj,
+        active=active,
+    )
+    session.add(outro)
+    await session.flush()
+    return outro
+
+
+async def _cadastro(session, trip, data_cadastro, **min_ano):
+    """Cadastro de horas anteriores; `min_ano` por projeto (`C8=120`)."""
+    session.add(
+        HorasAntCadastro(user_id=trip.user_id, data_cadastro=data_cadastro)
+    )
+    await session.flush()
+    session.add_all([
+        HorasAntLinha(
+            user_id=trip.user_id,
+            projeto=projeto,
+            # Diferente de `min_ano`: só o do ano entra no ranking.
+            min_total=minutos + 1000,
+            min_ano=minutos,
+        )
+        for projeto, minutos in min_ano.items()
+    ])
     await session.flush()
 
 
@@ -508,3 +569,253 @@ async def test_oe3_e_obs_sar_nao_desadaptam(
     data = await _get(client, token, func=funcao, ano=hoje.year)
 
     assert _elegivel(data)[trip.id] is False
+
+
+# ── Horas anteriores (`services/horas_voo`) ─────────────────────
+
+
+async def test_cadastro_no_ano_soma_saldo_e_etapas_a_partir_da_data(
+    client, session, token, frota
+):
+    """A fronteira é o início do dia do cadastro: janeiro fica absorvido no
+    saldo, o próprio dia 01/02 soma. Só a linha do projeto do tripulante
+    entra, e o último voo continua sendo o das etapas."""
+    trip = await _tripulante(session)
+    await _cadastro(session, trip, date(ANO, 2, 1), C8=120, S8=999, C1=777)
+    await _voo(session, trip, data=date(ANO, 1, 31), arr=time(18, 0))
+    await _voo(session, trip, data=date(ANO, 2, 1), arr=time(12, 30))
+    await session.commit()
+
+    item = {i['trip_id']: i for i in await _get(client, token)}[trip.id]
+
+    assert item['voo']['h_ano'] == 150 + 120
+    assert item['voo']['data_ult_voo'] == f'{ANO}-02-01'
+
+
+async def test_etapa_em_aeronave_de_outro_projeto_nao_soma(
+    client, session, token, frota
+):
+    """O ranking é do projeto do tripulante (kc-390), com ou sem cadastro."""
+    session.add(
+        Aeronave(
+            matricula='2470', active=True, sit='DI', obs=None, projeto='C1'
+        )
+    )
+    trip = await _tripulante(session)
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(
+        session, trip, data=date(ANO, 3, 11), arr=time(15, 0), anv='2470'
+    )
+    await session.commit()
+
+    assert _horas(await _get(client, token), trip) == 150
+
+
+async def test_cadastro_de_ano_anterior_ao_consultado(
+    client, session, token, frota
+):
+    """No ano seguinte o saldo do ano não entra e as etapas entram todas;
+    no ano do cadastro entram o saldo e as etapas a partir da data."""
+    trip = await _tripulante(session)
+    await _cadastro(session, trip, date(ANO, 7, 1), C8=600)
+    await _voo(session, trip, data=date(ANO, 6, 30), arr=time(18, 0))
+    await _voo(session, trip, data=date(ANO, 8, 1), arr=time(12, 30))
+    await _voo(session, trip, data=date(ANO + 1, 1, 10), arr=time(11, 0))
+    await session.commit()
+
+    assert _horas(await _get(client, token, ano=ANO + 1), trip) == 60
+    assert _horas(await _get(client, token), trip) == 150 + 600
+
+
+async def test_com_pos_o_saldo_nao_entra(client, session, token, frota):
+    """O cadastro não tem posição a bordo: no recorte, só as etapas, ainda
+    a partir da data do cadastro."""
+    trip = await _tripulante(session)
+    await _cadastro(session, trip, date(ANO, 2, 1), C8=600)
+    await _voo(session, trip, data=date(ANO, 1, 10), arr=time(18, 0))
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(
+        session, trip, data=date(ANO, 3, 11), arr=time(11, 0), func_bordo='IN'
+    )
+    await session.commit()
+
+    assert _horas(await _get(client, token), trip) == 210 + 600
+    assert _horas(await _get(client, token, pos='1P'), trip) == 150
+    assert _horas(await _get(client, token, pos=['1P', 'IN']), trip) == 210
+
+
+async def test_etapa_por_outro_vinculo_soma_uma_vez(
+    client, session, token, frota
+):
+    """Horas são da pessoa: a etapa voada pelo vínculo da '1gt' soma, e a
+    etapa com os dois vínculos a bordo conta uma vez. DSV e último voo
+    continuam os do vínculo da organização ativa."""
+    trip = await _tripulante(session)
+    outro = await _segundo_vinculo(session, trip)
+    dupla = await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _tambem_a_bordo(session, dupla, outro)
+    await _voo(
+        session, outro, data=date(ANO, 4, 10), arr=time(11, 0), uae='1gt'
+    )
+    await session.commit()
+
+    item = {i['trip_id']: i for i in await _get(client, token)}[trip.id]
+
+    assert item['voo']['h_ano'] == 150 + 60
+    assert item['voo']['data_ult_voo'] == f'{ANO}-03-10'
+
+
+async def test_saldo_e_outro_vinculo_respeitam_simulador(
+    client, session, token, frota
+):
+    """Sessão de simulador pelo outro vínculo também fica fora."""
+    trip = await _tripulante(session)
+    outro = await _segundo_vinculo(session, trip)
+    await _cadastro(session, trip, date(ANO, 1, 1), C8=60)
+    await _voo(
+        session,
+        outro,
+        data=date(ANO, 4, 10),
+        arr=time(12, 30),
+        uae='1gt',
+        simulador=True,
+    )
+    await session.commit()
+
+    assert _horas(await _get(client, token), trip) == 60
+
+
+async def test_ano_anterior_lista_quem_so_tem_saldo_ou_outro_vinculo(
+    client, session, token, frota
+):
+    """A inclusão usa as horas novas: entra quem só tem o saldo daquele ano
+    ou só voou pelo outro vínculo (ativo ou não); sem nada, não."""
+    so_saldo = await _tripulante(session)
+    so_outro = await _tripulante(session)
+    nada = await _tripulante(session)
+    so_saldo.active = False
+    outro = await _segundo_vinculo(session, so_outro)
+    await _cadastro(session, so_saldo, date(ANO, 7, 1), C8=600)
+    await _cadastro(session, nada, date(ANO, 7, 1), C8=0, C1=500)
+    await _voo(
+        session, outro, data=date(ANO, 4, 10), arr=time(11, 0), uae='1gt'
+    )
+    await session.commit()
+
+    data = await _get(client, token)
+    por_trip = {i['trip_id']: i['voo'] for i in data}
+
+    assert por_trip[so_saldo.id] == {
+        'h_ano': 600,
+        'dsv': None,
+        'data_ult_voo': None,
+    }
+    assert por_trip[so_outro.id]['h_ano'] == 60
+    assert nada.id not in por_trip
+
+
+async def test_ano_corrente_inativo_so_com_saldo_aparece(
+    client, session, token, frota
+):
+    hoje = await session.scalar(select(func.current_date()))
+    inativo = await _tripulante(session)
+    ativo = await _tripulante(session)
+    inativo.active = False
+    await _cadastro(session, inativo, date(hoje.year, 1, 1), C8=600)
+    await session.commit()
+
+    data = await _get(client, token, ano=hoje.year)
+
+    assert _horas(data, inativo) == 600
+    assert _horas(data, ativo) == 0
+
+
+async def test_ordem_pelas_horas_com_saldo(client, session, token, frota):
+    """Maior `h_ano` primeiro, somado o saldo; empate pelo id."""
+    voou = await _tripulante(session)
+    empate = await _tripulante(session)
+    com_saldo = await _tripulante(session)
+    await _voo(session, voou, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(session, empate, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _cadastro(session, com_saldo, date(ANO, 1, 1), C8=600)
+    await session.commit()
+
+    ids = [i['trip_id'] for i in await _get(client, token)]
+
+    assert ids == [com_saldo.id, voou.id, empate.id]
+
+
+async def test_etapas_de_mesma_duracao_contam_cada_uma(
+    client, session, token, frota
+):
+    """A deduplicação é por etapa, não por minutos."""
+    trip = await _tripulante(session)
+    await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
+    await _voo(session, trip, data=date(ANO, 3, 11), arr=time(12, 30))
+    await session.commit()
+
+    assert _horas(await _get(client, token), trip) == 300
+
+
+# ── Transferido entre unidades ──────────────────────────────────
+
+
+@pytest.fixture
+async def token_1gt(users, make_org_token, vincular_sem_permissao):
+    _, other = users
+    await vincular_sem_permissao(other, '1gt')
+    return await make_org_token(other, active_org='1gt')
+
+
+@pytest.mark.parametrize('voou_na_origem', [False, True])
+async def test_transferido_aparece_so_na_unidade_nova(
+    client, session, token, token_1gt, frota, voou_na_origem
+):
+    """Vínculo inativo aqui e ativo em outra organização no mesmo projeto:
+    sai da lista da origem e leva as horas, no ano corrente e, passado o
+    ano, também no anterior."""
+    hoje = await session.scalar(select(func.current_date()))
+    antigo = await _tripulante(session)
+    antigo.active = False
+    novo = await _segundo_vinculo(session, antigo)
+    for ano in (ANO, hoje.year):
+        if voou_na_origem:
+            await _voo(session, antigo, data=date(ano, 1, 1), arr=time(12, 30))
+        await _voo(
+            session, novo, data=date(ano, 1, 1), arr=time(11, 0), uae='1gt'
+        )
+    await session.commit()
+
+    esperado = 210 if voou_na_origem else 60
+    for ano in (ANO, hoje.year):
+        origem = {i['trip_id'] for i in await _get(client, token, ano=ano)}
+        destino = await _get(client, token_1gt, ano=ano)
+
+        assert antigo.id not in origem
+        assert _horas(destino, novo) == esperado
+
+
+@pytest.mark.parametrize(
+    ('ativo_aqui', 'vinculo_fora'),
+    [
+        pytest.param(True, {}, id='ativo_aqui_e_fora'),
+        pytest.param(False, {'active': False}, id='inativo_nos_dois'),
+        pytest.param(False, {'proj': 'c-130'}, id='ativo_fora_outro_projeto'),
+        pytest.param(False, {'uae': '11gt'}, id='ativo_na_propria_org'),
+    ],
+)
+async def test_quem_continua_na_lista_da_unidade(
+    client, session, token, frota, ativo_aqui, vinculo_fora
+):
+    """Só o inativo com vínculo ativo em OUTRA organização no MESMO projeto
+    é tratado como transferido."""
+    hoje = await session.scalar(select(func.current_date()))
+    trip = await _tripulante(session)
+    trip.active = ativo_aqui
+    await _segundo_vinculo(session, trip, **vinculo_fora)
+    for ano in (ANO, hoje.year):
+        await _voo(session, trip, data=date(ano, 1, 1), arr=time(12, 30))
+    await session.commit()
+
+    for ano in (ANO, hoje.year):
+        assert _horas(await _get(client, token, ano=ano), trip) == 150

@@ -49,6 +49,9 @@ class ProjetoAnual(BaseModel):
 
     As horas no ano do cadastro não têm regime: entram em `tvoo` e
     `sem_regime`. Só agregados, inclusive de outras organizações.
+
+    `horas_cadastro` são os minutos do projeto que vêm do cadastro de horas
+    anteriores; já estão incluídos em `tvoo` e em `sem_regime`.
     """
 
     projeto: str
@@ -59,6 +62,7 @@ class ProjetoAnual(BaseModel):
     noturno: int = 0
     nvg: int = 0
     sem_regime: int = 0
+    horas_cadastro: int = 0
     ultimo_voo: date | None = None
 
 

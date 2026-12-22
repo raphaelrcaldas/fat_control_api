@@ -27,6 +27,7 @@ from fcontrol_api.models.shared.funcoes import FuncaoUae
 from fcontrol_api.services.horas_voo import (
     calcular_horas,
     etapas_da_pessoa,
+    horas_no_ano_por_tripulante,
     janela_do_ano,
 )
 from tests.factories import TripFactory, UserFactory
@@ -727,3 +728,102 @@ async def test_cadastro_sem_linha_nem_etapa_fica_disponivel(session, pessoa):
     assert resultado.estado == 'disponivel'
     assert resultado.data_cadastro == date(2026, 1, 1)
     assert resultado.projetos == []
+
+
+# ── horas_no_ano_por_tripulante ─────────────────────────────────
+
+
+async def no_ano(session, trip_ids, ano=2026, hoje=REF, **kwargs):
+    opcoes = {'posicoes': None, 'com_saldo': True, **kwargs}
+    return await horas_no_ano_por_tripulante(
+        session, trip_ids, ano, hoje, **opcoes
+    )
+
+
+async def test_no_ano_dois_vinculos_contam_a_etapa_uma_vez(
+    session, refs, pessoa, vinculo_1gt
+):
+    """A etapa com os dois vínculos a bordo conta uma vez; cada vínculo
+    pedido recebe as horas da pessoa no SEU projeto (kc-390 e c-130)."""
+    _, trip_id = pessoa
+    await etapa(
+        session,
+        refs,
+        [(trip_id, 'pil'), (vinculo_1gt, 'mc')],
+        data=date(2026, 3, 1),
+    )
+    await etapa(
+        session,
+        refs,
+        [(vinculo_1gt, 'pil')],
+        data=date(2026, 3, 2),
+        anv=C1,
+        org='1gt',
+        arr=time(11),
+    )
+
+    assert await no_ano(session, [trip_id, vinculo_1gt]) == {
+        trip_id: 120,
+        vinculo_1gt: 60,
+    }
+
+
+async def test_no_ano_para_em_hoje_e_no_fim_do_ano(session, refs, pessoa):
+    _, trip_id = pessoa
+    for data in (date(2025, 12, 31), date(2026, 12, 10), date(2026, 12, 11)):
+        await etapa(session, refs, [(trip_id, 'pil')], data=data)
+
+    assert await no_ano(session, [trip_id]) == {trip_id: 120}
+    assert await no_ano(session, [trip_id], ano=2025) == {trip_id: 120}
+
+
+async def test_no_ano_posicoes_e_saldo_sao_opcoes(session, refs, pessoa):
+    user_id, trip_id = pessoa
+    await cadastrar(session, user_id, date(2026, 1, 1), ('C8', 600, 600, None))
+    # `etapa` grava `func_bordo='AC'`.
+    await etapa(session, refs, [(trip_id, 'pil')], data=date(2026, 3, 1))
+
+    assert await no_ano(session, [trip_id], posicoes=['AC']) == {trip_id: 720}
+    assert await no_ano(session, [trip_id], posicoes=['1P']) == {trip_id: 600}
+    assert await no_ano(session, [trip_id], com_saldo=False) == {trip_id: 120}
+
+
+async def test_no_ano_lote_faz_numero_fixo_de_consultas(session, refs):
+    pessoas = [await nova_pessoa(session) for _ in range(3)]
+    trips = [trip_id for _, trip_id in pessoas]
+    for user_id, trip_id in pessoas:
+        await cadastrar(
+            session, user_id, date(2026, 1, 1), ('C8', 600, 600, None)
+        )
+        await etapa(session, refs, [(trip_id, 'pil')], data=date(2026, 2, 1))
+
+    consultas = []
+
+    def contar(*_):
+        consultas.append(1)
+
+    motor = session.bind.engine.sync_engine
+    event.listen(motor, 'before_cursor_execute', contar)
+    try:
+        assert await no_ano(session, []) == {}
+        assert consultas == []
+        await no_ano(session, trips[:1])
+        uma = len(consultas)
+        consultas.clear()
+        resultado = await no_ano(session, [*trips, 2_000_000_000])
+        tres = len(consultas)
+    finally:
+        event.remove(motor, 'before_cursor_execute', contar)
+    assert uma == tres == 1
+    assert resultado == {**dict.fromkeys(trips, 720), 2_000_000_000: 0}
+
+
+async def test_no_ano_etapas_de_mesma_duracao_contam_cada_uma(
+    session, refs, pessoa
+):
+    """A deduplicação é por etapa: `tvoo` igual não funde duas etapas."""
+    _, trip_id = pessoa
+    for dia in (1, 2):
+        await etapa(session, refs, [(trip_id, 'pil')], data=date(2026, 3, dia))
+
+    assert await no_ano(session, [trip_id]) == {trip_id: 240}

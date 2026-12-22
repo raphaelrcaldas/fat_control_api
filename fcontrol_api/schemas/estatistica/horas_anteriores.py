@@ -69,10 +69,10 @@ class HorasAntIn(BaseModel):
                 linha.ultimo_voo is not None
                 and linha.ultimo_voo.year == self.data_cadastro.year
             )
-            if (linha.min_ano > 0) != voo_no_ano:
+            if linha.min_ano > 0 and not voo_no_ano:
                 raise ValueError(
                     f'{linha.projeto}: horas no ano exigem último voo no '
-                    'ano da data de cadastro, e vice-versa'
+                    'ano da data de cadastro'
                 )
         return self
 

@@ -135,17 +135,16 @@ def apurar_por_projeto(
         if linha.ultimo_voo is None or etapa.data > linha.ultimo_voo:
             linha.ultimo_voo = etapa.data
     for saldo in saldos:
-        somar_saldo(
-            projetos.setdefault(
-                saldo.projeto,
-                ProjetoAnual(
-                    projeto=saldo.projeto,
-                    modelo=saldo.modelo,
-                    is_sim=saldo.is_sim,
-                ),
+        linha = projetos.setdefault(
+            saldo.projeto,
+            ProjetoAnual(
+                projeto=saldo.projeto,
+                modelo=saldo.modelo,
+                is_sim=saldo.is_sim,
             ),
-            saldo,
         )
+        somar_saldo(linha, saldo)
+        linha.horas_cadastro += saldo.min_ano
     return sorted(
         projetos.values(), key=lambda p: (p.is_sim, p.modelo.casefold())
     )

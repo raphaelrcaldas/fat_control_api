@@ -1,11 +1,12 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from http import HTTPStatus
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func as sql_func
-from sqlalchemy import or_, select, text, true
+from sqlalchemy import or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from fcontrol_api.database import get_session
 from fcontrol_api.models.aeromedica.cartoes import CartaoSaude
@@ -23,6 +24,7 @@ from fcontrol_api.schemas.estatistica.sebo import (
 )
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import ActiveOrg
+from fcontrol_api.services.horas_voo import horas_no_ano_por_tripulante
 from fcontrol_api.services.restricoes import (
     POSICOES_ISENTAS_DESADAPTACAO,
     elegivel_desadaptacao,
@@ -83,13 +85,20 @@ async def list_sebo(
 ) -> ApiResponse[list[SeboTripOut]]:
     """Dados agregados do Pau de Sebo por tripulante.
 
-    As horas somam só as etapas voadas nas posições a bordo da função
-    (catálogo `funcoes_posicoes`); `pos` recorta essas posições e
-    `oper` filtra os tripulantes pela operacionalidade. No ano corrente
-    entram os tripulantes ativos, com ou sem voo, e os inativos com horas
-    reais no ano; num ano anterior, só quem tem horas reais naquele ano.
-    Voar no ano usa as mesmas posições das horas; `active` distingue os
-    inativos.
+    A lista é a dos tripulantes da organização ativa; as horas são da
+    pessoa no projeto do tripulante, em qualquer organização, com o saldo
+    do ano do cadastro de horas anteriores (`services/horas_voo`). Somam
+    só as etapas voadas nas posições a bordo da função (catálogo
+    `funcoes_posicoes`); `pos` recorta essas posições e deixa o saldo de
+    fora, porque o cadastro não tem posição. `oper` filtra os tripulantes
+    pela operacionalidade.
+
+    No ano corrente entram os tripulantes ativos, com ou sem voo, e os
+    inativos com horas reais no ano; num ano anterior, só quem tem horas
+    reais naquele ano. "Ter horas" é o mesmo número do ranking; `active`
+    distingue os inativos. Quem foi transferido (inativo aqui e ativo em
+    outra organização no mesmo projeto) aparece só na nova e leva as
+    horas.
 
     DSV e cartões são estado atual e só vêm no ano corrente (ou num ano
     futuro, que não tem horas). Num ano anterior, `data_ult_voo` é o
@@ -100,27 +109,37 @@ async def list_sebo(
     recorte_sem_desadaptacao = bool(pos) and set(pos) <= (
         POSICOES_ISENTAS_DESADAPTACAO
     )
-    ref_ano = ano or date.today().year
+    hoje = datetime.now(timezone.utc).date()
+    ref_ano = ano or hoje.year
     jan1 = date(ref_ano, 1, 1)
     dec31 = date(ref_ano, 12, 31)
 
-    # Ranking de horas voadas reais: simulador é o que a missão diz ser,
+    # Último voo real: simulador é o que a missão diz ser,
     # não a linha de esforço imputada — sessão sem OI também fica fora.
     nao_sim = Missao.is_simulador.is_(False)
     no_ano = (Etapa.data >= jan1) & (Etapa.data <= dec31) & nao_sim
-
-    soma_ano = sql_func.sum(Etapa.tvoo).filter(no_ano)
-    h_ano = sql_func.coalesce(soma_ano, 0).label('h_ano')
 
     # DSV é estado atual, como a validade dos cartões: no ano corrente
     # conta o último voo real e ignora o `ano` (etapa futura não existe:
     # o cadastro recusa). Num ano anterior, DSV e validade de hoje não
     # descrevem aquele ano: fica só o último voo dentro dele.
-    passado = ref_ano < date.today().year
-    hoje = sql_func.current_date()
+    passado = ref_ano < hoje.year
     ult_voo = sql_func.max(Etapa.data).filter(no_ano if passado else nao_sim)
-    dsv = (hoje - ult_voo).label('dsv')
+    dsv = (sql_func.current_date() - ult_voo).label('dsv')
     data_ult_voo = ult_voo.label('data_ult_voo')
+
+    # Transferir é inativar o vínculo e criar outro na organização nova.
+    outro = aliased(Tripulante)
+    transferido = (
+        select(outro.id)
+        .where(
+            outro.user_id == Tripulante.user_id,
+            outro.uae != active_org,
+            outro.proj == Tripulante.proj,
+            outro.active.is_(True),
+        )
+        .exists()
+    )
 
     query = (
         select(
@@ -131,7 +150,6 @@ async def list_sebo(
             Tripulante.func,
             Tripulante.oper,
             Tripulante.active,
-            h_ano,
             dsv,
             data_ult_voo,
             CartaoSaude.cemal.label('cartao_cemal'),
@@ -181,6 +199,7 @@ async def list_sebo(
         .where(
             Tripulante.uae == active_org,
             Tripulante.func == func,
+            or_(Tripulante.active.is_(True), ~transferido),
         )
         .group_by(
             Tripulante.id,
@@ -198,26 +217,33 @@ async def list_sebo(
             Cartao.cvi_validade,
             Cartao.ptai_validade,
         )
-        # Voar no ano usa a mesma regra das horas. No ano corrente o ativo
-        # sem voo fica (recém-chegado, afastado) e o inativo só se voou.
-        # Num ano anterior só quem voou nele: o tripulante que chegou
-        # depois não tem relação com aquele ano, e não há histórico de
-        # quem estava na unidade.
-        .having(
-            soma_ano > 0
-            if passado
-            else or_(Tripulante.active.is_(True), soma_ano > 0)
-        )
-        .order_by(
-            text('h_ano DESC'),
-            Tripulante.id,
-        )
     )
 
     if oper:
         query = query.where(Tripulante.oper.in_(oper))
 
-    rows = await session.execute(query)
+    rows = (await session.execute(query)).all()
+    horas = await horas_no_ano_por_tripulante(
+        session,
+        [r.trip_id for r in rows],
+        ref_ano,
+        hoje,
+        posicoes=func_bordo_list,
+        com_saldo=not pos,
+    )
+    # Quem entra depende das horas da pessoa, que a consulta acima (só o
+    # vínculo desta organização) não conhece. No ano corrente o ativo sem
+    # hora fica (recém-chegado, afastado) e o inativo só se tiver. Num ano
+    # anterior só quem tem: o tripulante que chegou depois não tem relação
+    # com aquele ano, e não há histórico de quem estava na unidade.
+    ranking = sorted(
+        (
+            r
+            for r in rows
+            if horas[r.trip_id] > 0 or (not passado and r.active)
+        ),
+        key=lambda r: (-horas[r.trip_id], r.trip_id),
+    )
     items = [
         SeboTripOut(
             trip_id=r.trip_id,
@@ -230,7 +256,7 @@ async def list_sebo(
             elegivel_desadaptacao=not recorte_sem_desadaptacao
             and elegivel_desadaptacao(funcao=r.func, operacionalidade=r.oper),
             voo=SeboVoo(
-                h_ano=r.h_ano,
+                h_ano=horas[r.trip_id],
                 dsv=None if passado else r.dsv,
                 data_ult_voo=r.data_ult_voo,
             ),
@@ -247,7 +273,7 @@ async def list_sebo(
                 ptai=r.cartao_ptai,
             ),
         )
-        for r in rows.all()
+        for r in ranking
     ]
 
     return success_response(data=items)
