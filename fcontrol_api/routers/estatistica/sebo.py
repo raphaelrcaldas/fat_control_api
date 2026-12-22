@@ -3,14 +3,12 @@ from http import HTTPStatus
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func as sql_func
-from sqlalchemy import or_, select, true
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from fcontrol_api.database import get_session
 from fcontrol_api.models.aeromedica.cartoes import CartaoSaude
-from fcontrol_api.models.estatistica.etapa import Etapa, Missao, TripEtapa
 from fcontrol_api.models.instrucao.cartoes import Cartao
 from fcontrol_api.models.inteligencia.passaportes import Passaporte
 from fcontrol_api.models.seg_voo.crm import CrmCertificado
@@ -24,7 +22,10 @@ from fcontrol_api.schemas.estatistica.sebo import (
 )
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import ActiveOrg
-from fcontrol_api.services.horas_voo import horas_no_ano_por_tripulante
+from fcontrol_api.services.horas_voo import (
+    horas_no_ano_por_tripulante,
+    ultimo_voo_por_tripulante,
+)
 from fcontrol_api.services.restricoes import (
     POSICOES_ISENTAS_DESADAPTACAO,
     elegivel_desadaptacao,
@@ -100,9 +101,13 @@ async def list_sebo(
     outra organização no mesmo projeto) aparece só na nova e leva as
     horas.
 
+    `data_ult_voo` é o último voo da pessoa no projeto, nas mesmas
+    posições das horas, incluindo o informado no cadastro de horas
+    anteriores (fora com `pos`), sem a fronteira das horas.
+
     DSV e cartões são estado atual e só vêm no ano corrente (ou num ano
     futuro, que não tem horas). Num ano anterior, `data_ult_voo` é o
-    último voo real dentro daquele ano, e `dsv` e os cartões vêm vazios.
+    último voo dentro daquele ano, e `dsv` e os cartões vêm vazios.
     `elegivel_desadaptacao` diz se o DSV do tripulante vira alerta.
     """
     func_bordo_list = await _posicoes_da_funcao(session, func, pos)
@@ -114,19 +119,10 @@ async def list_sebo(
     jan1 = date(ref_ano, 1, 1)
     dec31 = date(ref_ano, 12, 31)
 
-    # Último voo real: simulador é o que a missão diz ser,
-    # não a linha de esforço imputada — sessão sem OI também fica fora.
-    nao_sim = Missao.is_simulador.is_(False)
-    no_ano = (Etapa.data >= jan1) & (Etapa.data <= dec31) & nao_sim
-
     # DSV é estado atual, como a validade dos cartões: no ano corrente
-    # conta o último voo real e ignora o `ano` (etapa futura não existe:
-    # o cadastro recusa). Num ano anterior, DSV e validade de hoje não
-    # descrevem aquele ano: fica só o último voo dentro dele.
+    # conta o último voo e ignora o `ano`. Num ano anterior, DSV e validade
+    # de hoje não descrevem aquele ano: fica só o último voo dentro dele.
     passado = ref_ano < hoje.year
-    ult_voo = sql_func.max(Etapa.data).filter(no_ano if passado else nao_sim)
-    dsv = (sql_func.current_date() - ult_voo).label('dsv')
-    data_ult_voo = ult_voo.label('data_ult_voo')
 
     # Transferir é inativar o vínculo e criar outro na organização nova.
     outro = aliased(Tripulante)
@@ -150,8 +146,6 @@ async def list_sebo(
             Tripulante.func,
             Tripulante.oper,
             Tripulante.active,
-            dsv,
-            data_ult_voo,
             CartaoSaude.cemal.label('cartao_cemal'),
             CartaoSaude.tovn.label('cartao_tovn'),
             CartaoSaude.imae.label('cartao_imae'),
@@ -179,43 +173,10 @@ async def list_sebo(
             Cartao,
             Cartao.user_id == User.id,
         )
-        .outerjoin(
-            TripEtapa,
-            (TripEtapa.trip_id == Tripulante.id)
-            & (
-                TripEtapa.func_bordo.in_(func_bordo_list)
-                if func_bordo_list
-                else true()
-            ),
-        )
-        .outerjoin(
-            Etapa,
-            Etapa.id == TripEtapa.etapa_id,
-        )
-        .outerjoin(
-            Missao,
-            Missao.id == Etapa.missao_id,
-        )
         .where(
             Tripulante.uae == active_org,
             Tripulante.func == func,
             or_(Tripulante.active.is_(True), ~transferido),
-        )
-        .group_by(
-            Tripulante.id,
-            User.p_g,
-            User.nome_guerra,
-            Tripulante.trig,
-            Tripulante.func,
-            Tripulante.oper,
-            CartaoSaude.cemal,
-            CartaoSaude.tovn,
-            CartaoSaude.imae,
-            CrmCertificado.data_validade,
-            Passaporte.validade_passaporte,
-            Passaporte.validade_visa,
-            Cartao.cvi_validade,
-            Cartao.ptai_validade,
         )
     )
 
@@ -230,6 +191,13 @@ async def list_sebo(
         hoje,
         posicoes=func_bordo_list,
         com_saldo=not pos,
+    )
+    ultimos = await ultimo_voo_por_tripulante(
+        session,
+        [r.trip_id for r in rows],
+        posicoes=func_bordo_list,
+        com_cadastro=not pos,
+        intervalo=(jan1, dec31) if passado else None,
     )
     # Quem entra depende das horas da pessoa, que a consulta acima (só o
     # vínculo desta organização) não conhece. No ano corrente o ativo sem
@@ -257,8 +225,10 @@ async def list_sebo(
             and elegivel_desadaptacao(funcao=r.func, operacionalidade=r.oper),
             voo=SeboVoo(
                 h_ano=horas[r.trip_id],
-                dsv=None if passado else r.dsv,
-                data_ult_voo=r.data_ult_voo,
+                dsv=None
+                if passado or ultimos[r.trip_id] is None
+                else (hoje - ultimos[r.trip_id]).days,
+                data_ult_voo=ultimos[r.trip_id],
             ),
             cartoes=SeboCartoes()
             if passado

@@ -579,7 +579,7 @@ async def test_cadastro_no_ano_soma_saldo_e_etapas_a_partir_da_data(
 ):
     """A fronteira é o início do dia do cadastro: janeiro fica absorvido no
     saldo, o próprio dia 01/02 soma. Só a linha do projeto do tripulante
-    entra, e o último voo continua sendo o das etapas."""
+    entra, e o cadastro sem `ultimo_voo` não muda o último voo."""
     trip = await _tripulante(session)
     await _cadastro(session, trip, date(ANO, 2, 1), C8=120, S8=999, C1=777)
     await _voo(session, trip, data=date(ANO, 1, 31), arr=time(18, 0))
@@ -648,8 +648,8 @@ async def test_etapa_por_outro_vinculo_soma_uma_vez(
     client, session, token, frota
 ):
     """Horas são da pessoa: a etapa voada pelo vínculo da '1gt' soma, e a
-    etapa com os dois vínculos a bordo conta uma vez. DSV e último voo
-    continuam os do vínculo da organização ativa."""
+    etapa com os dois vínculos a bordo conta uma vez. O último voo também é
+    o da pessoa."""
     trip = await _tripulante(session)
     outro = await _segundo_vinculo(session, trip)
     dupla = await _voo(session, trip, data=date(ANO, 3, 10), arr=time(12, 30))
@@ -662,7 +662,7 @@ async def test_etapa_por_outro_vinculo_soma_uma_vez(
     item = {i['trip_id']: i for i in await _get(client, token)}[trip.id]
 
     assert item['voo']['h_ano'] == 150 + 60
-    assert item['voo']['data_ult_voo'] == f'{ANO}-03-10'
+    assert item['voo']['data_ult_voo'] == f'{ANO}-04-10'
 
 
 async def test_saldo_e_outro_vinculo_respeitam_simulador(

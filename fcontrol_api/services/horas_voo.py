@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from sqlalchemy import Select, or_, select
+from sqlalchemy import Select, or_, select, union_all
 from sqlalchemy import func as sql_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -305,6 +305,84 @@ async def horas_no_ano_por_tripulante(
     rows = await session.execute(consulta.add_columns(minutos))
     horas.update(rows.tuples().all())
     return horas
+
+
+async def ultimo_voo_por_tripulante(
+    session: AsyncSession,
+    trip_ids: Collection[int],
+    *,
+    posicoes: Collection[str] | None,
+    com_cadastro: bool,
+    intervalo: tuple[date, date] | None,
+) -> dict[int, date | None]:
+    """Último voo da pessoa de cada vínculo, no projeto dele.
+
+    Consumidor: Pau de Sebo (último voo e DSV). O mais recente entre as
+    etapas reais (sem simulador) da pessoa — por qualquer vínculo, em
+    qualquer organização — em aeronave do projeto do tripulante pedido, e o
+    `ultimo_voo` da linha desse projeto no cadastro de horas anteriores.
+    Diferente das horas, **não há fronteira em `data_cadastro`**: a etapa
+    anterior a ela também é voo (é o máximo, não soma).
+
+    Etapas só nas `posicoes` a bordo (`None` = todas). O cadastro não tem
+    posição: `com_cadastro=False` o deixa de fora.
+    `intervalo` (inclusivo) recorta etapas e cadastro. Uma entrada para cada
+    `trip_id` pedido (`None` quando nunca voou), numa consulta.
+    """
+    ids = list(dict.fromkeys(trip_ids))
+    if not ids:
+        return {}
+
+    alvo = (
+        select(
+            Tripulante.id.label('trip_id'),
+            Tripulante.user_id,
+            ProjetoAnv.id_projeto.label('projeto'),
+        )
+        .join(ProjetoAnv, ProjetoAnv.modelo == Tripulante.proj)
+        .where(Tripulante.id.in_(ids))
+        .cte('alvo')
+    )
+    vinculo = aliased(Tripulante)
+    filtros = [Missao.is_simulador.is_(False)]
+    if posicoes is not None:
+        filtros.append(TripEtapa.func_bordo.in_(posicoes))
+    voos = (
+        select(alvo.c.trip_id, Etapa.data.label('data'))
+        .select_from(alvo)
+        .join(vinculo, vinculo.user_id == alvo.c.user_id)
+        .join(TripEtapa, TripEtapa.trip_id == vinculo.id)
+        .join(Etapa, Etapa.id == TripEtapa.etapa_id)
+        .join(Missao, Missao.id == Etapa.missao_id)
+        .join(
+            Aeronave,
+            (Aeronave.matricula == Etapa.anv)
+            & (Aeronave.projeto == alvo.c.projeto),
+        )
+        .where(*filtros)
+    )
+    if com_cadastro:
+        voos = union_all(
+            voos,
+            select(alvo.c.trip_id, HorasAntLinha.ultimo_voo)
+            .select_from(alvo)
+            .join(
+                HorasAntLinha,
+                (HorasAntLinha.user_id == alvo.c.user_id)
+                & (HorasAntLinha.projeto == alvo.c.projeto),
+            ),
+        )
+    datas = voos.subquery('datas')
+    consulta = select(datas.c.trip_id, sql_func.max(datas.c.data)).group_by(
+        datas.c.trip_id
+    )
+    if intervalo is not None:
+        consulta = consulta.where(datas.c.data.between(*intervalo))
+
+    ultimos: dict[int, date | None] = dict.fromkeys(ids)
+    rows = await session.execute(consulta)
+    ultimos.update(rows.tuples().all())
+    return ultimos
 
 
 def etapas_da_pessoa(
