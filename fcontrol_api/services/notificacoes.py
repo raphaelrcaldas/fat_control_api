@@ -70,7 +70,7 @@ async def condicoes_visiveis(
         return direta
 
     roles = await get_user_roles(user.id, session, active_org)
-    if roles.get('role') == 'admin':
+    if 'admin' in roles['roles']:
         tarefa = and_(
             Notificacao.escopo == NotifEscopo.TAREFA.value,
             Notificacao.audiencia == aud,

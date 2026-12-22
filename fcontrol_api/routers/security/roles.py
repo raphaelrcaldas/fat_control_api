@@ -20,7 +20,9 @@ from fcontrol_api.schemas.security.security import (
     PermissionDetailSchema,
     RoleDetailSchema,
     RolePermissionAction,
+    RoleSchema,
     UserRoleSchema,
+    UserRolesUpdate,
     UserWithRole,
 )
 from fcontrol_api.security import (
@@ -145,6 +147,136 @@ async def list_users_roles(session: Session, scope: Scope):
     return success_response(data=list(urs.all()))
 
 
+@router.get('/users/{user_id}', response_model=ApiResponse[list[RoleSchema]])
+async def list_roles_of_user(
+    user_id: int,
+    session: Session,
+    scope: Scope,
+    organizacao_id: str | None = None,
+):
+    _ensure_org_in_scope(scope, organizacao_id)
+
+    roles = await session.scalars(
+        select(Roles)
+        .join(UserRole, UserRole.role_id == Roles.id)
+        .where(
+            UserRole.user_id == user_id,
+            UserRole.organizacao_id.is_not_distinct_from(organizacao_id),
+        )
+        .order_by(Roles.name)
+    )
+
+    return success_response(data=list(roles.all()))
+
+
+@router.put('/users/{user_id}', response_model=ApiResponse[None])
+async def set_user_roles(
+    user_id: int, body: UserRolesUpdate, session: Session, scope: Scope
+):
+    _ensure_org_in_scope(scope, body.organizacao_id)
+
+    # A trava na linha do usuário serializa gravações simultâneas: sem ela,
+    # duas passariam pela comparação com `role_ids_atuais`.
+    # `key_share`: não conflita com a FK do log, que travaria dois admins
+    # alterando um ao outro.
+    user = await session.scalar(
+        select(User.id)
+        .where(User.id == user_id)
+        .with_for_update(key_share=True)
+    )
+    if user is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Usuário não encontrado',
+        )
+
+    result = await session.scalars(
+        select(UserRole).where(
+            UserRole.user_id == user_id,
+            UserRole.organizacao_id.is_not_distinct_from(body.organizacao_id),
+        )
+    )
+    atuais = {ur.role_id: ur for ur in result.all()}
+
+    # Sem perfil na org, o próprio admin de sistema pode se dar acesso a ela.
+    # Na org ativa nunca: vazio ali é admin removido durante a requisição.
+    if user_id == scope.user.id and (
+        atuais or body.organizacao_id == scope.active_org
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail='Você não pode alterar o próprio perfil',
+        )
+
+    if body.organizacao_id is not None:
+        tenant = await session.get(Tenant, body.organizacao_id)
+        if not tenant:
+            raise HTTPException(
+                status_code=HTTPStatus.NOT_FOUND,
+                detail='Organização não é um tenant da plataforma',
+            )
+
+    novos = {
+        role_id: await _validate_role_scope(
+            role_id, body.organizacao_id, session
+        )
+        for role_id in set(body.role_ids)
+    }
+
+    if atuais.keys() != set(body.role_ids_atuais):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Os perfis deste usuário mudaram. Recarregue e revise.',
+        )
+
+    removidos = sorted(
+        (ur for role_id, ur in atuais.items() if role_id not in novos),
+        key=lambda ur: ur.role.name,
+    )
+    adicionados = sorted(
+        (role for role_id, role in novos.items() if role_id not in atuais),
+        key=lambda role: role.name,
+    )
+
+    if not removidos and not adicionados:
+        return success_response(message='Perfis atualizados com sucesso')
+
+    for ur in removidos:
+        removido = _snapshot_vinculo(ur.role.name, body.organizacao_id)
+        await session.delete(ur)
+        await log_user_action(
+            session=session,
+            user_id=scope.user.id,
+            action='role-delete',
+            resource=LOG_RESOURCE,
+            resource_id=user_id,
+            before=removido,
+            after={**removido, 'role': ''},
+        )
+
+    for role in adicionados:
+        session.add(
+            UserRole(
+                user_id=user_id,
+                role_id=role.id,
+                organizacao_id=body.organizacao_id,
+            )
+        )
+        await log_user_action(
+            session=session,
+            user_id=scope.user.id,
+            action='role-add',
+            resource=LOG_RESOURCE,
+            resource_id=user_id,
+            before=None,
+            after=_snapshot_vinculo(role.name, body.organizacao_id),
+        )
+
+    await session.commit()
+
+    return success_response(message='Perfis atualizados com sucesso')
+
+
 @router.get('/{role_id}', response_model=ApiResponse[RoleDetailSchema])
 async def get_role_detail(role_id: int, session: Session):
     stmt = (
@@ -209,7 +341,7 @@ async def add_user_role(
         new_role.role_id, new_role.organizacao_id, session
     )
 
-    # 1 role por (usuário, org): impede vínculo duplicado na mesma org
+    # Esta rota só dá o primeiro perfil; acumular é pelo PUT /users/{user_id}
     existente = await session.scalar(
         select(UserRole).where(
             UserRole.user_id == new_role.user_id,
@@ -260,7 +392,7 @@ async def update_user_role(
         )
 
     # Localiza o vínculo do usuário na org informada (NULL = sistema)
-    user_reg = await session.scalar(
+    result = await session.scalars(
         select(UserRole).where(
             UserRole.user_id == role_patch.user_id,
             UserRole.organizacao_id.is_not_distinct_from(
@@ -268,11 +400,21 @@ async def update_user_role(
             ),
         )
     )
-    if not user_reg:
+    vinculos = result.all()
+    if not vinculos:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
             detail='Usuário não tem perfil cadastrado nessa organização',
         )
+
+    # Trocar "o" perfil é ambíguo para quem acumula.
+    if len(vinculos) > 1:
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Usuário acumula perfis nessa organização',
+        )
+
+    user_reg = vinculos[0]
 
     role = await _validate_role_scope(
         role_patch.role_id, role_patch.organizacao_id, session
@@ -315,7 +457,7 @@ async def delete_user_role(
             detail='Você não pode remover o próprio acesso',
         )
 
-    user_reg = await session.scalar(
+    result = await session.scalars(
         select(UserRole).where(
             UserRole.user_id == role_body.user_id,
             UserRole.organizacao_id.is_not_distinct_from(
@@ -323,13 +465,15 @@ async def delete_user_role(
             ),
         )
     )
-    if not user_reg:
+    vinculos = {ur.role_id: ur for ur in result.all()}
+    if not vinculos:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
             detail='Usuário não tem perfil cadastrado nessa organização',
         )
 
-    if not (role_body.role_id == user_reg.role_id):
+    user_reg = vinculos.get(role_body.role_id)
+    if not user_reg:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Roles não conferem',

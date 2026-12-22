@@ -85,13 +85,15 @@ class Roles(Base):
 
 class UserRole(Base):
     __tablename__ = 'user_roles'
-    # Um usuário tem no máximo 1 role por org (NULL = sistema). NULLS NOT
-    # DISTINCT garante que isso valha também para o vínculo de sistema.
+    # Um usuário acumula várias roles por org (NULL = sistema), sem repetir
+    # a mesma. NULLS NOT DISTINCT garante que isso valha também para o
+    # vínculo de sistema.
     __table_args__ = (
         UniqueConstraint(
             'user_id',
             'organizacao_id',
-            name='uq_user_roles_user_org',
+            'role_id',
+            name='uq_user_roles_user_org_role',
             postgresql_nulls_not_distinct=True,
         ),
         {'schema': 'security'},

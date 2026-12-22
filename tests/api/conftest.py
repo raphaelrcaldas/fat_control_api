@@ -266,8 +266,7 @@ def vincular_sem_permissao(session):
     A role não tem grant algum: o vínculo satisfaz o `ActiveOrg` (que
     revalida o acesso à org a cada requisição) sem conceder permissão. Não
     use `ROLE_USER` aqui — ela recebe grants de `conceder`. Se o usuário já
-    tem vínculo na org (a constraint `uq_user_roles_user_org` permite um por
-    org), o factory não mexe nele.
+    tem algum vínculo na org, o factory não mexe nele.
 
     Uso:
         async def test_outra_org(

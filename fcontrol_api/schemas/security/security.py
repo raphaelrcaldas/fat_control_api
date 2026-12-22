@@ -68,6 +68,16 @@ class UserRoleSchema(BaseModel):
     organizacao_id: Optional[str] = None
 
 
+class UserRolesUpdate(BaseModel):
+    """Conjunto final de perfis de um usuário numa organização."""
+
+    # NULL = escopo de sistema.
+    organizacao_id: Optional[str] = None
+    role_ids: list[int]
+    # O que a tela mostrava: se o banco divergir, a gravação é recusada.
+    role_ids_atuais: list[int]
+
+
 class UserWithRole(BaseModel):
     role: RoleSchema
     user: UserPublic

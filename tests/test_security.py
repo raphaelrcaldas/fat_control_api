@@ -40,6 +40,7 @@ from fcontrol_api.security import (
     get_current_user,
     get_password_hash,
     has_org_permission,
+    is_system_admin,
     permission_checker,
     require_active_org,
     require_admin,
@@ -49,6 +50,7 @@ from fcontrol_api.security import (
     verify_password,
     verify_pkce_challenge,
 )
+from fcontrol_api.services.auth import get_user_roles
 from tests.factories import TripFactory, UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -730,3 +732,83 @@ def test_ensure_org_permission_or_owner_recebe_request_sem_active_org():
                     )
 
     assert not faltando, f'Passe `request=request` em: {faltando}'
+
+
+# --------------------------------------------------------------------------- #
+# Acúmulo de perfis (vários vínculos na mesma org)
+# --------------------------------------------------------------------------- #
+ORDENS = [('admin', 'piloto'), ('piloto', 'admin')]
+
+
+class TestPerfisAcumulados:
+    @pytest.mark.parametrize('ordem', ORDENS)
+    @pytest.mark.parametrize('org', ['11gt', None])
+    async def test_require_admin_acha_admin_entre_os_perfis(
+        self, session, ordem, org
+    ):
+        user = await make_user(session)
+        for nome in ordem:
+            await bind_role(session, user, nome, org=org)
+        req = make_request(active_org=org)
+
+        assert await require_admin(req, session, user) is user
+
+    @pytest.mark.parametrize('ordem', ORDENS)
+    async def test_is_system_admin_acha_admin_entre_os_perfis(
+        self, session, ordem
+    ):
+        user = await make_user(session)
+        for nome in ordem:
+            await bind_role(session, user, nome)
+
+        assert await is_system_admin(user.id, session, None) is True
+
+    @pytest.mark.parametrize('ordem', ORDENS)
+    async def test_permission_checker_mantem_bypass_de_admin(
+        self, session, ordem
+    ):
+        user = await make_user(session)
+        for nome in ordem:
+            await bind_role(session, user, nome, org='11gt')
+        check = permission_checker('qualquer.recurso', 'delete')
+
+        result = await check(
+            make_request(active_org='11gt'), session, '11gt', user
+        )
+
+        assert result is user
+        assert await has_org_permission(
+            user, session, '11gt', 'qualquer.recurso', 'delete'
+        )
+
+    async def test_uniao_de_permissoes_sem_repetir(self, session):
+        user = await make_user(session)
+        await grant(session, 'b_ops', 'etapas', 'view', org='11gt', user=user)
+        await grant(session, 'a_voo', 'etapas', 'view', org='11gt', user=user)
+        await grant(session, 'a_voo', 'crm', 'create')
+
+        roles = await get_user_roles(user.id, session, '11gt')
+
+        assert roles == {
+            'roles': ['a_voo', 'b_ops'],
+            'perms': [
+                {'resource': 'crm', 'name': 'create'},
+                {'resource': 'etapas', 'name': 'view'},
+            ],
+        }
+
+    async def test_perfil_de_uma_org_nao_vale_em_outra(self, session):
+        user = await make_user(session)
+        await grant(session, 'ops', 'etapas', 'view', org='11gt', user=user)
+        await grant(session, 'voo', 'crm', 'view', org='1gt', user=user)
+        await bind_role(session, user, 'admin', org='1gt')
+
+        assert not await has_org_permission(
+            user, session, '11gt', 'crm', 'view'
+        )
+        assert (await get_user_roles(user.id, session, '11gt'))['roles'] == [
+            'ops'
+        ]
+        with pytest.raises(HTTPException) as exc:
+            await require_admin(make_request(active_org='11gt'), session, user)
+        assert exc.value.detail == 'SCOPE_FORBIDDEN'

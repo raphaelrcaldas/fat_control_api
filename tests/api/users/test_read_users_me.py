@@ -101,7 +101,7 @@ async def test_read_users_me_without_role_returns_none(
     """
     Testa que usuário sem role cadastrada retorna role=None.
 
-    `get_user_roles` devolve role nula e nenhuma permissão quando o
+    `get_user_roles` devolve lista de roles vazia e nenhuma permissão quando o
     usuário não tem vínculo na org ativa.
     """
     user, _ = users

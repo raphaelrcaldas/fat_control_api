@@ -10,12 +10,12 @@ from fastapi import Depends, HTTPException, Request
 from jwt import encode
 from pwdlib import PasswordHash
 from pwdlib.exceptions import HashVerificationError, UnknownHashError
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy.orm import joinedload
 
 from fcontrol_api.database import get_session
-from fcontrol_api.models.security.resources import UserRole
+from fcontrol_api.models.security.resources import Roles, UserRole
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.services.auth import (
     get_user_roles,
@@ -171,16 +171,18 @@ async def require_admin(
     """
     active_org = getattr(request.state, 'active_org', None)
 
-    ur = await session.scalar(
-        select(UserRole)
+    # Filtra pela role: o admin pode vir acumulado com outros perfis.
+    vinculo_admin = await session.scalar(
+        select(UserRole.id)
+        .join(Roles, Roles.id == UserRole.role_id)
         .where(
             UserRole.user_id == user.id,
             UserRole.organizacao_id.is_not_distinct_from(active_org),
+            func.lower(Roles.name) == 'admin',
         )
-        .options(joinedload(UserRole.role))
     )
 
-    if not ur or not ur.role or (ur.role.name.lower() != 'admin'):
+    if vinculo_admin is None:
         # Quem perdeu a org do token não é "proibido neste contexto".
         await ensure_org_not_revoked(
             user.id,
@@ -215,16 +217,17 @@ async def is_system_admin(
     if active_org is not None:
         return False
 
-    ur = await session.scalar(
-        select(UserRole)
+    vinculo_admin = await session.scalar(
+        select(UserRole.id)
+        .join(Roles, Roles.id == UserRole.role_id)
         .where(
             UserRole.user_id == user_id,
             UserRole.organizacao_id.is_(None),
+            func.lower(Roles.name) == 'admin',
         )
-        .options(joinedload(UserRole.role))
     )
 
-    return bool(ur and ur.role and ur.role.name.lower() == 'admin')
+    return vinculo_admin is not None
 
 
 async def require_system_admin(
@@ -328,16 +331,16 @@ async def has_org_permission(
     resource: str,
     action: str,
 ) -> bool:
-    """Checa a permissão (resource.action) no vínculo da org ativa.
+    """Checa a permissão (resource.action) nos vínculos da org ativa.
 
     Mesma resolução do `permission_checker`: admin da org tem bypass;
-    senão, valida o grant no vínculo resolvido por `active_org`. Sem vínculo
-    nessa org, a role é nula e a permissão é negada.
+    senão, valida o grant na união dos vínculos resolvidos por `active_org`.
+    Sem vínculo nessa org, a lista de roles é vazia e a permissão é negada.
     Use dentro do handler quando o gate depende do payload — ex.: exigir
     `ordem_missao.status.update` apenas quando há troca de status.
     """
     roles = await get_user_roles(user.id, session, active_org)
-    if roles.get('role') == 'admin':
+    if 'admin' in roles['roles']:
         return True
     return any(
         perm['resource'] == resource and perm['name'] == action
@@ -356,13 +359,13 @@ def permission_checker(resource: str, action: str):
 
         # Admin da organização ativa tem acesso total ao escopo dela: os
         # handlers de data-plane já filtram por `active_org`, então o
-        # bypass não vaza dados de outras unidades. Resolve o vínculo pela
+        # bypass não vaza dados de outras unidades. Resolve os vínculos pela
         # org ativa (não o de sistema), garantindo "só da org dele".
         roles = await get_user_roles(user.id, session, active_org)
-        if roles.get('role') == 'admin':
+        if 'admin' in roles['roles']:
             return user
 
-        # Checa a permissão no MESMO vínculo resolvido pela org ativa.
+        # Checa a permissão nos MESMOS vínculos resolvidos pela org ativa.
         allowed = any(
             perm['resource'] == resource and perm['name'] == action
             for perm in roles.get('perms', [])

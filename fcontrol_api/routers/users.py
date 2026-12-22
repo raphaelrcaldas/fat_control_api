@@ -80,6 +80,8 @@ async def read_users_me(
     app_client = getattr(request.state, 'app_client', None)
     permissions = await get_user_roles(current_user.id, session, active_org)
 
+    roles = permissions['roles']
+
     # Escopos de org disponíveis: vínculos (fatcontrol) ou lotações de
     # tripulante (fatbird). A fonte depende do cliente OAuth do token.
     orgs = await list_user_orgs(current_user.id, session, app_client)
@@ -88,8 +90,10 @@ async def read_users_me(
         id=current_user.id,
         posto=current_user.p_g,
         nome_guerra=current_user.nome_guerra,
-        role=permissions.get('role'),
-        permissions=permissions.get('perms', []),
+        # `role` atende o client anterior ao acúmulo de perfis.
+        role='admin' if 'admin' in roles else next(iter(roles), None),
+        roles=roles,
+        permissions=permissions['perms'],
         active_org=active_org,
         orgs=orgs,
     )

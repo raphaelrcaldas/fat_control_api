@@ -88,7 +88,8 @@ async def list_user_orgs(
     """Lista os escopos de org disponíveis ao usuário no cliente atual.
 
     FATBIRD: um escopo por lotação de tripulante (role = trigrama).
-    Demais: um escopo por vínculo (UserRole), com o nome do papel.
+    Demais: um escopo por organização, com os nomes dos papéis acumulados
+    separados por vírgula (só exibição).
     """
     if app_client == FATBIRD_CLIENT:
         # Tripulante sempre tem lotação (uae) — não há escopo Sistema aqui.
@@ -141,10 +142,16 @@ async def list_user_orgs(
         .outerjoin(Organizacao, Organizacao.sigla == UserRole.organizacao_id)
         .outerjoin(Tenant, Tenant.organizacao_id == UserRole.organizacao_id)
         .where(UserRole.user_id == user_id)
-        .order_by(UserRole.organizacao_id.asc().nulls_first())
+        .order_by(
+            UserRole.organizacao_id.asc().nulls_first(), Roles.name.asc()
+        )
     )
-    return [
-        OrgScope(
+    escopos: dict[str | None, OrgScope] = {}
+    for oid, sigla, nome, role, tema, saudacao in rows.all():
+        if oid in escopos:
+            escopos[oid].role += f', {role}'
+            continue
+        escopos[oid] = OrgScope(
             organizacao_id=oid,
             sigla=sigla,
             nome=nome,
@@ -152,8 +159,7 @@ async def list_user_orgs(
             tema=tema,
             saudacao=saudacao,
         )
-        for oid, sigla, nome, role, tema, saudacao in rows.all()
-    ]
+    return list(escopos.values())
 
 
 async def get_user_roles(
@@ -161,14 +167,13 @@ async def get_user_roles(
     session: Session,
     active_org: str | None = None,
 ):
-    """Role e permissões do vínculo do usuário na org ativa.
+    """Roles e permissões dos vínculos do usuário na org ativa.
 
-    `active_org=None` é o contexto Sistema e só casa com o vínculo de
-    sistema (`organizacao_id` NULL). Sem vínculo na org ativa, devolve
-    `role=None` e `perms=[]`: nunca resolve o vínculo de outra org.
+    `roles` vem em ordem alfabética e `perms` é a união das permissões, sem
+    repetição. `active_org=None` é o contexto Sistema e só casa com o
+    vínculo de sistema (`organizacao_id` NULL). Sem vínculo na org ativa,
+    ambos vêm vazios: nunca resolve o vínculo de outra org.
     """
-    role_data = {'role': None, 'perms': []}
-
     perms_load = (
         joinedload(UserRole.role)
         .joinedload(Roles.permissions)
@@ -185,24 +190,21 @@ async def get_user_roles(
         .options(perms_load)
     )
 
-    result = await session.scalar(query)
+    vinculos = (await session.scalars(query)).unique().all()
 
-    if not result:
-        return role_data
+    perms = {
+        (rp.permission.resource.name, rp.permission.name)
+        for vinculo in vinculos
+        for rp in vinculo.role.permissions
+    }
 
-    user_role = result.role
-    perms = [
-        {
-            'resource': perm.permission.resource.name,
-            'name': perm.permission.name,
-        }
-        for perm in user_role.permissions
-    ]
-
-    role_data['role'] = user_role.name
-    role_data['perms'] = perms
-
-    return role_data
+    return {
+        'roles': sorted(vinculo.role.name for vinculo in vinculos),
+        'perms': [
+            {'resource': resource, 'name': name}
+            for resource, name in sorted(perms)
+        ],
+    }
 
 
 async def validate_user_client_access(

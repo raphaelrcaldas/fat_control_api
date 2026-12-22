@@ -309,7 +309,7 @@ class Permission(BaseModel):
 
 
 class OrgScope(BaseModel):
-    # organizacao_id None = escopo de sistema; role é o papel naquela org.
+    # organizacao_id None = escopo de sistema; role são os papéis naquela org.
     organizacao_id: str | None
     sigla: str | None
     nome: str | None
@@ -326,6 +326,7 @@ class UserProfile(BaseModel):
     posto: str
     nome_guerra: str
     role: str | None
+    roles: list[str] = []
     permissions: list[Permission]
     active_org: str | None = None
     orgs: list[OrgScope] = []
