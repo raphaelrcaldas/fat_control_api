@@ -2,7 +2,7 @@ from datetime import date
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Integer, select
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func as sql_func
@@ -50,11 +50,12 @@ from fcontrol_api.services.etapas import (
     fetch_trip_data,
     like_safe,
 )
+from fcontrol_api.utils.path_ids import INTEGER_MAX, path_id
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 
-EtapaId = Annotated[int, Path()]
+EtapaId = path_id('Etapa não encontrada', maximo=INTEGER_MAX)
 
 router = APIRouter(prefix='/etapas', tags=['estatistica'])
 

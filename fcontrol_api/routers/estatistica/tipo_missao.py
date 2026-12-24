@@ -1,7 +1,7 @@
 from http import HTTPStatus
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,10 +17,11 @@ from fcontrol_api.schemas.estatistica.tipo_missao import (
 )
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import require_system_admin
+from fcontrol_api.utils.path_ids import SMALLINT_MAX, path_id
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
-TipoMissaoId = Annotated[int, Path()]
+TipoMissaoId = path_id('Tipo de missão não encontrado', maximo=SMALLINT_MAX)
 
 # `TipoMissao` é doutrina global, sem `uae`: renomear um código reclassifica
 # as etapas de todas as organizações. Leitura livre (o editor de etapa e o

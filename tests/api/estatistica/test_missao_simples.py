@@ -18,6 +18,8 @@ pytestmark = pytest.mark.anyio
 
 URL = '/estatistica/missao/'
 INEXISTENTE = 32000
+# `Missao.id` é SmallInteger: fora de 1..32767 não pode chegar ao banco.
+FORA_DA_FAIXA = (0, 32768, 999999)
 
 
 def _auth(token):
@@ -288,3 +290,33 @@ async def test_delete_missao_de_outra_org_404_e_preserva(
     assert response.status_code == HTTPStatus.NOT_FOUND
     session.expire_all()
     assert await session.get(Missao, alheia_id) is not None
+
+
+# ============ id fora da faixa da coluna ============
+
+
+@pytest.mark.parametrize('missao_id', FORA_DA_FAIXA)
+@pytest.mark.parametrize(
+    ('metodo', 'sufixo', 'corpo'),
+    [
+        ('get', '', None),
+        ('put', '', {'titulo': 'X'}),
+        ('put', '/with-etapas', {'titulo': 'X'}),
+        ('delete', '', None),
+        ('delete', '/com-etapas', None),
+    ],
+)
+async def test_missao_id_fora_da_faixa_404(
+    client, token, metodo, sufixo, corpo, missao_id
+):
+    kwargs = {'headers': _auth(token)}
+    if corpo is not None:
+        kwargs['json'] = corpo
+
+    response = await getattr(client, metodo)(
+        f'{URL}{missao_id}{sufixo}', **kwargs
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json()['message'] == 'Missão não encontrada'
+    assert response.json()['path'] == f'{URL}{missao_id}{sufixo}'

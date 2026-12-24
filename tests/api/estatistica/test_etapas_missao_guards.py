@@ -1177,3 +1177,24 @@ async def test_put_etapa_recusa_data_futura(
 
     assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert 'posterior a hoje' in resp.json()['errors']['body.data']
+
+
+# `Etapa.id` é Integer: a faixa da coluna vai até 2147483647.
+@pytest.mark.parametrize('etapa_id', [0, 32768, 999999, 2147483648])
+@pytest.mark.parametrize(
+    ('metodo', 'corpo'),
+    [('get', None), ('put', {}), ('delete', None)],
+)
+async def test_etapa_id_inexistente_ou_fora_da_faixa_404(
+    client, token, metodo, corpo, etapa_id
+):
+    kwargs = {'headers': _auth(token)}
+    if corpo is not None:
+        kwargs['json'] = corpo
+
+    response = await getattr(client, metodo)(
+        f'{ETAPAS_URL}{etapa_id}', **kwargs
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert response.json()['message'] == 'Etapa não encontrada'

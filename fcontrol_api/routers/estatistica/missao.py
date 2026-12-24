@@ -3,7 +3,7 @@ from http import HTTPStatus
 from itertools import combinations
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,10 +44,11 @@ from fcontrol_api.services.etapas import (
     find_collision,
     limpar_filhos_de_etapas,
 )
+from fcontrol_api.utils.path_ids import SMALLINT_MAX, path_id
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
-MissaoId = Annotated[int, Path()]
+MissaoId = path_id('Missão não encontrada', maximo=SMALLINT_MAX)
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 router = APIRouter(prefix='/missao', tags=['estatistica'])

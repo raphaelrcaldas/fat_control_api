@@ -116,6 +116,58 @@ async def test_tipo_missao_escrita_sem_permissao_403(
     assert resp.status_code == HTTPStatus.FORBIDDEN
 
 
+@pytest.mark.parametrize('tipo_id', [0, 32000, 32768, 999999])
+@pytest.mark.parametrize(
+    ('metodo', 'corpo'),
+    [('put', {'desc': 'Renomeado'}), ('delete', None)],
+)
+async def test_tipo_missao_id_inexistente_ou_fora_da_faixa_404(
+    client, token_sistema, metodo, corpo, tipo_id
+):
+    resp = await _escrever(
+        client,
+        token_sistema,
+        metodo,
+        f'/estatistica/tipo-missao/{tipo_id}',
+        corpo,
+    )
+    assert resp.status_code == HTTPStatus.NOT_FOUND
+    assert resp.json()['message'] == 'Tipo de missão não encontrado'
+
+
+# O id fora da faixa não pode responder 404 antes do gate: quem não tem
+# acesso segue recebendo 401/403.
+ROTAS_ID_FORA_DA_FAIXA = pytest.mark.parametrize(
+    ('metodo', 'url'),
+    [
+        ('get', '/estatistica/etapas/2147483648'),
+        ('put', '/estatistica/etapas/2147483648'),
+        ('delete', '/estatistica/etapas/2147483648'),
+        ('get', '/estatistica/missao/999999'),
+        ('put', '/estatistica/missao/999999'),
+        ('put', '/estatistica/missao/999999/with-etapas'),
+        ('delete', '/estatistica/missao/999999'),
+        ('delete', '/estatistica/missao/999999/com-etapas'),
+        ('put', '/estatistica/tipo-missao/999999'),
+        ('delete', '/estatistica/tipo-missao/999999'),
+    ],
+)
+
+
+@ROTAS_ID_FORA_DA_FAIXA
+async def test_id_fora_da_faixa_sem_permissao_403(
+    client, token_sem_perm, metodo, url
+):
+    resp = await getattr(client, metodo)(url, headers=_auth(token_sem_perm))
+    assert resp.status_code == HTTPStatus.FORBIDDEN
+
+
+@ROTAS_ID_FORA_DA_FAIXA
+async def test_id_fora_da_faixa_sem_token_401(client, metodo, url):
+    resp = await getattr(client, metodo)(url)
+    assert resp.status_code == HTTPStatus.UNAUTHORIZED
+
+
 async def test_tipo_missao_leitura_livre(client, token_sem_perm):
     """Sem gate de propósito: editor de etapa, simulador e filtros leem."""
     resp = await client.get(
