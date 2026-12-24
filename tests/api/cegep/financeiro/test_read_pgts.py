@@ -444,6 +444,20 @@ async def test_pagination_custom_page_and_limit(client, session, token, users):
     assert resp['pages'] == 3
 
 
+async def test_pagination_limit_maximo(client, token):
+    """Aceita ate 1000 itens por pagina e recusa acima disso."""
+    response = await client.get(
+        f'{URL}?limit=1000', headers=auth_header(token)
+    )
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['per_page'] == 1000
+
+    response = await client.get(
+        f'{URL}?limit=1001', headers=auth_header(token)
+    )
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
 async def test_pagination_last_page(client, session, token, users):
     """Testa ultima pagina com itens restantes."""
     user, _ = users

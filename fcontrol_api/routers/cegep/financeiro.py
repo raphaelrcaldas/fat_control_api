@@ -49,7 +49,7 @@ async def get_pgto(
     ini: date = None,
     fim: date = None,
     page: int = Query(1, ge=1, description='Número da página'),
-    limit: int = Query(20, ge=1, le=100, description='Itens por página'),
+    limit: int = Query(20, ge=1, le=1000, description='Itens por página'),
 ):
     # Leitura financeira de missões CEGEP. O próprio militar vê seus
     # pagamentos (user_id == ele) sem a permissão — usado pelo portal
