@@ -285,13 +285,25 @@ async def update_paop(
 )
 async def delete_paop(paop_id: int, session: Session, active_org: ActiveOrg):
     """Remove um plano que ainda nao tem tripulante matriculado."""
+    # Plano antes dos itens, a mesma ordem de `set_paop_subprogramas`: a ordem
+    # inversa daria deadlock.
     paop = await session.scalar(
-        select(Paop).where(Paop.id == paop_id, Paop.uae == active_org)
+        select(Paop)
+        .where(Paop.id == paop_id, Paop.uae == active_org)
+        .with_for_update()
     )
     if not paop:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND, detail='PAOP não encontrado'
         )
+
+    # Espera as matrículas em andamento: sem isso a contagem não as veria e a
+    # cascata as apagaria.
+    await session.execute(
+        select(PaopSubprograma.id)
+        .where(PaopSubprograma.paop_id == paop_id)
+        .with_for_update()
+    )
 
     matriculados = await session.scalar(
         select(sa_func.count(TripulanteSubprograma.id))
@@ -328,12 +340,38 @@ async def set_paop_subprogramas(
     active_org: ActiveOrg,
 ):
     """Define quais subprogramas compoem o plano."""
+    # A trava no plano serializa gravações simultâneas: sem ela, duas passariam
+    # pela comparação com `subprograma_ids_atuais`. `key_share`: não bloqueia
+    # quem só referencia o plano por FK.
     paop = await session.scalar(
-        select(Paop.id).where(Paop.id == paop_id, Paop.uae == active_org)
+        select(Paop.id)
+        .where(Paop.id == paop_id, Paop.uae == active_org)
+        .with_for_update(key_share=True)
     )
     if not paop:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND, detail='PAOP não encontrado'
+        )
+
+    atuais = {
+        item_id: subprograma_id
+        for item_id, subprograma_id in (
+            await session.execute(
+                select(
+                    PaopSubprograma.id, PaopSubprograma.subprograma_id
+                ).where(PaopSubprograma.paop_id == paop_id)
+            )
+        ).all()
+    }
+    if dados.subprograma_ids_atuais is not None and set(
+        atuais.values()
+    ) != set(dados.subprograma_ids_atuais):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                'Os subprogramas deste plano mudaram. '
+                'Feche, abra de novo e revise.'
+            ),
         )
 
     desejados = set(dados.subprograma_ids)
@@ -356,23 +394,19 @@ async def set_paop_subprogramas(
                 detail='Subprograma inexistente na organização',
             )
 
-    atuais = {
-        item_id: subprograma_id
-        for item_id, subprograma_id in (
-            await session.execute(
-                select(
-                    PaopSubprograma.id, PaopSubprograma.subprograma_id
-                ).where(PaopSubprograma.paop_id == paop_id)
-            )
-        ).all()
-    }
-
     remover = [
         item_id
         for item_id, subprograma_id in atuais.items()
         if subprograma_id not in desejados
     ]
     if remover:
+        # Espera as matrículas em andamento nos itens que saem: sem isso a
+        # contagem não as veria e a cascata as apagaria.
+        await session.execute(
+            select(PaopSubprograma.id)
+            .where(PaopSubprograma.id.in_(remover))
+            .with_for_update()
+        )
         em_uso = (
             await session.execute(
                 select(
@@ -432,6 +466,8 @@ async def set_item_tripulantes(
     active_org: ActiveOrg,
 ):
     """Define os tripulantes matriculados num subprograma do plano."""
+    # A trava no item serializa gravações simultâneas (ver
+    # `set_paop_subprogramas`) e a remoção dele.
     item = (
         await session.execute(
             select(PaopSubprograma.id, Subprograma.func)
@@ -445,6 +481,7 @@ async def set_item_tripulantes(
                 PaopSubprograma.paop_id == paop_id,
                 Paop.uae == active_org,
             )
+            .with_for_update(key_share=True, of=PaopSubprograma)
         )
     ).first()
     if not item:
@@ -464,6 +501,16 @@ async def set_item_tripulantes(
             )
         ).all()
     )
+    if dados.trip_ids_atuais is not None and atuais != set(
+        dados.trip_ids_atuais
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                'As matrículas deste subprograma mudaram. '
+                'Feche, abra de novo e revise.'
+            ),
+        )
 
     # Matrícula exige tripulante ativo da unidade E da função do subprograma:
     # um SPFO de piloto não matricula mecânico. A regra vale para quem ESTÁ

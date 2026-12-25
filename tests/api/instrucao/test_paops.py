@@ -5,12 +5,33 @@ própria unidade, e a matrícula só aceita tripulante ativo da unidade **e da
 função do subprograma**.
 """
 
+import asyncio
 from datetime import date
 from http import HTTPStatus
 
 import pytest
+from fastapi import HTTPException
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from fcontrol_api.models.instrucao.subprogramas import Paop, Subprograma
+from fcontrol_api.models.instrucao.subprogramas import (
+    Paop,
+    PaopSubprograma,
+    Subprograma,
+    TripulanteSubprograma,
+)
+from fcontrol_api.models.shared.tripulantes import Tripulante
+from fcontrol_api.models.shared.users import User
+from fcontrol_api.routers.instrucao.paops import (
+    delete_paop,
+    set_item_tripulantes,
+    set_paop_subprogramas,
+)
+from fcontrol_api.schemas.instrucao.paops import (
+    PaopSubprogramasSet,
+    PaopTripulantesSet,
+)
+from tests.concorrencia import aguardar_lock, encerrar, pid
 from tests.factories import TripFactory, UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -491,3 +512,371 @@ async def test_token_sistema_sem_org_400(client, token_sistema):
     """O PAOP é da unidade: sem org ativa a rota não tem o que listar."""
     resp = await client.get(URL, headers=_auth(token_sistema))
     assert resp.status_code == HTTPStatus.BAD_REQUEST
+
+
+# --- Gravação sobre leitura desatualizada ---------------------------------- #
+
+MSG_SUBPROGRAMAS = (
+    'Os subprogramas deste plano mudaram. Feche, abra de novo e revise.'
+)
+MSG_MATRICULAS = (
+    'As matrículas deste subprograma mudaram. Feche, abra de novo e revise.'
+)
+
+
+async def _put_subprogramas(client, token, paop_id, ids, **extra):
+    return await client.put(
+        f'{URL}{paop_id}/subprogramas',
+        headers=_auth(token),
+        json={'subprograma_ids': ids, **extra},
+    )
+
+
+async def _put_tripulantes(client, token, paop_id, item_id, ids, **extra):
+    return await client.put(
+        f'{URL}{paop_id}/subprogramas/{item_id}/tripulantes',
+        headers=_auth(token),
+        json={'trip_ids': ids, **extra},
+    )
+
+
+async def _subprogramas_gravados(session, paop_id):
+    return set(
+        await session.scalars(
+            select(PaopSubprograma.subprograma_id).where(
+                PaopSubprograma.paop_id == paop_id
+            )
+        )
+    )
+
+
+async def _trips_gravados(session, item_id):
+    return set(
+        await session.scalars(
+            select(TripulanteSubprograma.trip_id).where(
+                TripulanteSubprograma.paop_subprograma_id == item_id
+            )
+        )
+    )
+
+
+@pytest.fixture
+async def plano_com_dois(client, session, token, paop):
+    """Plano com dois subprogramas: (paop_id, [sp_a, sp_b])."""
+    ids = [
+        (await _mk_subprograma(session, codigo=codigo)).id
+        for codigo in ('SPFO-01', 'SPFO-02')
+    ]
+    resp = await _put_subprogramas(client, token, paop['id'], ids)
+    assert resp.status_code == HTTPStatus.OK
+    return paop['id'], ids
+
+
+@pytest.fixture
+async def item_com_dois(client, session, token, paop):
+    """Item com dois matriculados: (paop_id, item_id, [trip_a, trip_b])."""
+    sp = await _mk_subprograma(session)
+    await _put_subprogramas(client, token, paop['id'], [sp.id])
+    item_id = await session.scalar(
+        select(PaopSubprograma.id).where(PaopSubprograma.paop_id == paop['id'])
+    )
+    ids = [(await _mk_trip(session)).id for _ in range(2)]
+    resp = await _put_tripulantes(client, token, paop['id'], item_id, ids)
+    assert resp.status_code == HTTPStatus.OK
+    return paop['id'], item_id, ids
+
+
+async def test_subprogramas_atuais_iguais_gravam(
+    client, session, token, plano_com_dois
+):
+    paop_id, (a, b) = plano_com_dois
+
+    resp = await _put_subprogramas(
+        client, token, paop_id, [a], subprograma_ids_atuais=[b, a]
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    assert await _subprogramas_gravados(session, paop_id) == {a}
+
+
+@pytest.mark.parametrize('lidos', [[], [0], [0, 1, 2]])
+async def test_subprogramas_atuais_divergentes_409(
+    client, session, token, plano_com_dois, lidos
+):
+    """Vazio, parcial e com sobra. O id novo inválido não passa na frente."""
+    paop_id, ids = plano_com_dois
+    atuais = [ids[i] if i < len(ids) else 999999 for i in lidos]
+
+    resp = await _put_subprogramas(
+        client, token, paop_id, [999999], subprograma_ids_atuais=atuais
+    )
+
+    assert resp.status_code == HTTPStatus.CONFLICT
+    assert resp.json()['message'] == MSG_SUBPROGRAMAS
+    assert await _subprogramas_gravados(session, paop_id) == set(ids)
+
+
+@pytest.mark.parametrize('extra', [{}, {'subprograma_ids_atuais': None}])
+async def test_subprogramas_sem_atuais_grava(
+    client, session, token, plano_com_dois, extra
+):
+    paop_id, _ = plano_com_dois
+
+    resp = await _put_subprogramas(client, token, paop_id, [], **extra)
+
+    assert resp.status_code == HTTPStatus.OK
+    assert await _subprogramas_gravados(session, paop_id) == set()
+
+
+async def test_tripulantes_atuais_iguais_gravam(
+    client, session, token, item_com_dois
+):
+    paop_id, item_id, (a, b) = item_com_dois
+
+    resp = await _put_tripulantes(
+        client, token, paop_id, item_id, [a], trip_ids_atuais=[b, a]
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    assert await _trips_gravados(session, item_id) == {a}
+
+
+@pytest.mark.parametrize('lidos', [[], [0], [0, 1, 2]])
+async def test_tripulantes_atuais_divergentes_409(
+    client, session, token, item_com_dois, lidos
+):
+    paop_id, item_id, ids = item_com_dois
+    atuais = [ids[i] if i < len(ids) else 999999 for i in lidos]
+
+    resp = await _put_tripulantes(
+        client, token, paop_id, item_id, [999999], trip_ids_atuais=atuais
+    )
+
+    assert resp.status_code == HTTPStatus.CONFLICT
+    assert resp.json()['message'] == MSG_MATRICULAS
+    assert await _trips_gravados(session, item_id) == set(ids)
+
+
+@pytest.mark.parametrize('extra', [{}, {'trip_ids_atuais': None}])
+async def test_tripulantes_sem_atuais_grava(
+    client, session, token, item_com_dois, extra
+):
+    paop_id, item_id, _ = item_com_dois
+
+    resp = await _put_tripulantes(client, token, paop_id, item_id, [], **extra)
+
+    assert resp.status_code == HTTPStatus.OK
+    assert await _trips_gravados(session, item_id) == set()
+
+
+async def test_atuais_divergente_de_outra_org_segue_404(
+    client, session, token, paop_1gt
+):
+    sp = await _mk_subprograma(session, uae='1gt')
+    item = PaopSubprograma(paop_id=paop_1gt.id, subprograma_id=sp.id)
+    session.add(item)
+    await session.commit()
+
+    plano = await _put_subprogramas(
+        client, token, paop_1gt.id, [], subprograma_ids_atuais=[]
+    )
+    matriculas = await _put_tripulantes(
+        client, token, paop_1gt.id, item.id, [], trip_ids_atuais=[999999]
+    )
+
+    assert plano.status_code == HTTPStatus.NOT_FOUND
+    assert matriculas.status_code == HTTPStatus.NOT_FOUND
+
+
+async def test_atuais_divergente_sem_permissao_403(
+    session, client, token_sem_perm
+):
+    """Plano criado direto: `token` e `token_sem_perm` juntos se anulam."""
+    sp = await _mk_subprograma(session)
+    plano = Paop(
+        uae='11gt',
+        ano=2026,
+        data_ini=date(2026, 1, 1),
+        data_fim=date(2026, 12, 31),
+    )
+    session.add(plano)
+    await session.flush()
+    item = PaopSubprograma(paop_id=plano.id, subprograma_id=sp.id)
+    session.add(item)
+    await session.commit()
+
+    subprogramas = await _put_subprogramas(
+        client, token_sem_perm, plano.id, [], subprograma_ids_atuais=[]
+    )
+    matriculas = await _put_tripulantes(
+        client,
+        token_sem_perm,
+        plano.id,
+        item.id,
+        [],
+        trip_ids_atuais=[999999],
+    )
+
+    assert subprogramas.status_code == HTTPStatus.FORBIDDEN
+    assert matriculas.status_code == HTTPStatus.FORBIDDEN
+
+
+# --- Concorrência (sessões próprias, com commit) --------------------------- #
+
+
+@pytest.fixture
+async def concorrente(session):
+    """Plano commitado, um item no 1º subprograma e dois tripulantes livres."""
+    engine = session.bind.engine
+    async with AsyncSession(engine, expire_on_commit=False) as s:
+        subprogramas = [
+            Subprograma(
+                uae='11gt',
+                codigo=codigo,
+                descricao=codigo,
+                tipo='Formação',
+                func='pil',
+            )
+            for codigo in ('CONC-01', 'CONC-02', 'CONC-03')
+        ]
+        plano = Paop(
+            uae='11gt',
+            ano=2090,
+            data_ini=date(2090, 1, 1),
+            data_fim=date(2090, 12, 31),
+        )
+        users = [UserFactory(unidade='11gt') for _ in range(2)]
+        s.add_all([*subprogramas, plano, *users])
+        await s.flush()
+        trips = [
+            TripFactory(user_id=user.id, uae='11gt', func='pil')
+            for user in users
+        ]
+        item = PaopSubprograma(
+            paop_id=plano.id, subprograma_id=subprogramas[0].id
+        )
+        s.add_all([*trips, item])
+        await s.commit()
+        dados = {
+            'paop': plano.id,
+            'item': item.id,
+            'sps': [sp.id for sp in subprogramas],
+            'trips': [trip.id for trip in trips],
+        }
+        user_ids = [user.id for user in users]
+
+    yield dados
+
+    async with AsyncSession(engine) as s:
+        # O plano leva itens e matrículas na cascata do banco.
+        await s.execute(delete(Paop).where(Paop.id == dados['paop']))
+        await s.execute(
+            delete(Subprograma).where(Subprograma.id.in_(dados['sps']))
+        )
+        await s.execute(
+            delete(Tripulante).where(Tripulante.id.in_(dados['trips']))
+        )
+        await s.execute(delete(User).where(User.id.in_(user_ids)))
+        await s.commit()
+
+
+async def _disputar(engine, primeira, segunda):
+    """Roda `segunda` com `primeira` parada antes do commit.
+
+    Exige que a segunda espere pela primeira e devolve o resultado dela.
+    """
+    async with (
+        AsyncSession(engine) as a,
+        AsyncSession(engine) as b,
+        AsyncSession(engine) as observer,
+    ):
+        parada, liberar = asyncio.Event(), asyncio.Event()
+        commit = a.commit
+
+        async def commit_parado():
+            await a.flush()
+            parada.set()
+            await liberar.wait()
+            await commit()
+
+        a.commit = commit_parado
+        holder, waiter = await pid(a), await pid(b)
+        tarefas = []
+        try:
+            tarefas.append(t1 := asyncio.create_task(primeira(a)))
+            async with asyncio.timeout(10):
+                await parada.wait()
+            tarefas.append(t2 := asyncio.create_task(segunda(b)))
+            esperou = await aguardar_lock(
+                observer, t2, pid=waiter, bloqueador=holder
+            )
+            liberar.set()
+            await t1
+            assert esperou
+            return await t2
+        finally:
+            await encerrar(tarefas)
+
+
+def _gravar_plano(paop_id, ids, atuais):
+    dados = PaopSubprogramasSet(
+        subprograma_ids=ids, subprograma_ids_atuais=atuais
+    )
+    return lambda s: set_paop_subprogramas(paop_id, dados, s, '11gt')
+
+
+def _gravar_matriculas(paop_id, item_id, ids, atuais):
+    dados = PaopTripulantesSet(trip_ids=ids, trip_ids_atuais=atuais)
+    return lambda s: set_item_tripulantes(paop_id, item_id, dados, s, '11gt')
+
+
+async def test_gravacoes_simultaneas_de_subprogramas(session, concorrente):
+    paop_id, (sp1, sp2, sp3) = concorrente['paop'], concorrente['sps']
+
+    with pytest.raises(HTTPException) as erro:
+        await _disputar(
+            session.bind.engine,
+            _gravar_plano(paop_id, [sp1, sp2], [sp1]),
+            _gravar_plano(paop_id, [sp1, sp3], [sp1]),
+        )
+
+    assert erro.value.detail == MSG_SUBPROGRAMAS
+    assert await _subprogramas_gravados(session, paop_id) == {sp1, sp2}
+
+
+async def test_gravacoes_simultaneas_de_matriculas(session, concorrente):
+    paop_id, item_id = concorrente['paop'], concorrente['item']
+    a, b = concorrente['trips']
+
+    with pytest.raises(HTTPException) as erro:
+        await _disputar(
+            session.bind.engine,
+            _gravar_matriculas(paop_id, item_id, [a], []),
+            _gravar_matriculas(paop_id, item_id, [b], []),
+        )
+
+    assert erro.value.detail == MSG_MATRICULAS
+    assert await _trips_gravados(session, item_id) == {a}
+
+
+@pytest.mark.parametrize('operacao', ['remover_item', 'excluir_plano'])
+async def test_remocao_espera_matricula_em_andamento(
+    session, concorrente, operacao
+):
+    """Sem esperar, a cascata apagaria a matrícula que acabou de entrar."""
+    paop_id, item_id = concorrente['paop'], concorrente['item']
+    trip_id = concorrente['trips'][0]
+    remover = {
+        'remover_item': _gravar_plano(paop_id, [], None),
+        'excluir_plano': lambda s: delete_paop(paop_id, s, '11gt'),
+    }[operacao]
+
+    with pytest.raises(HTTPException) as erro:
+        await _disputar(
+            session.bind.engine,
+            _gravar_matriculas(paop_id, item_id, [trip_id], []),
+            remover,
+        )
+
+    assert erro.value.status_code == HTTPStatus.CONFLICT
+    assert await _trips_gravados(session, item_id) == {trip_id}

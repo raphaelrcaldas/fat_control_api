@@ -76,9 +76,14 @@ class PaopSubprogramasSet(BaseModel):
     """Conjunto de subprogramas do plano — a rota reconcilia."""
 
     subprograma_ids: list[int]
+    # O que a tela mostrava: se o banco divergir, a gravação é recusada.
+    # Opcional enquanto houver front publicado que não o envia.
+    subprograma_ids_atuais: list[int] | None = None
 
 
 class PaopTripulantesSet(BaseModel):
     """Conjunto de matriculados no item — a rota reconcilia."""
 
     trip_ids: list[int]
+    # Idem `subprograma_ids_atuais`.
+    trip_ids_atuais: list[int] | None = None
