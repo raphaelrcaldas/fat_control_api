@@ -80,6 +80,45 @@ async def test_lista_so_traz_tripulantes_da_org(client, session, token):
     assert u1.id not in ids
 
 
+async def test_lista_traz_os_criterios_da_propria_ordem(
+    client, session, token
+):
+    """Posto, promoção (nula primeiro), relativa (nula = 0) e id."""
+    promo = date(2020, 12, 31)
+    criados = []
+    for p_g, ult_promo, ant_rel in (
+        ('1s', promo, 2),
+        ('1s', promo, None),
+        ('1s', promo, None),
+        ('1s', None, 9),
+        ('cp', promo, 5),
+    ):
+        user, _ = await _mk_trip(
+            session,
+            uae='11gt',
+            p_g=p_g,
+            ult_promo=ult_promo,
+            ant_rel=ant_rel,
+        )
+        criados.append(user)
+    await session.commit()
+
+    resp = await client.get(URL, headers=_auth(token))
+    relativa, empate_1, empate_2, sem_promo, capitao = criados
+    esperados = [capitao, sem_promo, empate_1, empate_2, relativa]
+    ids = {user.id for user in criados}
+    linhas = [r for r in resp.json()['data'] if r['user_id'] in ids]
+    assert [r['user_id'] for r in linhas] == [u.id for u in esperados]
+    assert [(r['ult_promo'], r['ant_rel']) for r in linhas] == [
+        ('2020-12-31', 5),
+        (None, 9),
+        ('2020-12-31', None),
+        ('2020-12-31', None),
+        ('2020-12-31', 2),
+    ]
+    assert linhas[0]['posto_ant'] < linhas[1]['posto_ant']
+
+
 async def test_lista_exige_org_ativa(client, session, users, make_token):
     """Sem org ativa no token → 400 (rota não é mais opcional)."""
     user, _ = users

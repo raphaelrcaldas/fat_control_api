@@ -78,6 +78,10 @@ class TripPassaporteOut(BaseModel):
     trip_id: int
     user_id: int
     p_g: str
+    # Critérios de antiguidade: o client reordena a seleção exportada.
+    posto_ant: int
+    ult_promo: date | None
+    ant_rel: int | None
     quadro: str | None
     esp: str | None
     nome_guerra: str
