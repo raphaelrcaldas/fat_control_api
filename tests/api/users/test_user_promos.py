@@ -13,8 +13,9 @@ data aumenta (ant deve diminuir).
 Antiguidades usadas (do seed posto_grad): 3s=14, 2s=13, 1s=12.
 """
 
-from datetime import date
+from datetime import date, datetime, timedelta
 from http import HTTPStatus
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy.future import select
@@ -130,6 +131,30 @@ async def test_list_promos_without_token(client, users):
 # --------------------------------------------------------------------------
 # POST /users/{user_id}/promocoes
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('dias', 'status'),
+    [(0, HTTPStatus.CREATED), (1, HTTPStatus.BAD_REQUEST)],
+)
+async def test_create_promo_ate_hoje(
+    client, users, user_with_update_permission, make_org_token, dias, status
+):
+    """A promoção de hoje entra; a de amanhã é recusada."""
+    _, other_user = users
+    token = await make_org_token(user_with_update_permission)
+    hoje = datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+
+    response = await client.post(
+        f'/users/{other_user.id}/promocoes',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'p_g': '2s',
+            'data_promo': (hoje + timedelta(days=dias)).isoformat(),
+        },
+    )
+
+    assert response.status_code == status
 
 
 async def test_create_promo_success(

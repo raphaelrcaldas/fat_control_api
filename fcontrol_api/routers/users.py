@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from http import HTTPStatus
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_, update
@@ -51,6 +52,9 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 router = APIRouter(prefix='/users', tags=['users'])
+
+# O container roda em UTC: `date.today()` viraria o dia seguinte às 21h.
+FUSO_LOCAL = ZoneInfo('America/Sao_Paulo')
 
 
 def _ensure_user_in_active_org(
@@ -445,6 +449,13 @@ async def update_user(
     )
 
     patch = user_patch.model_dump(exclude_unset=True)
+
+    if patch.get('active') is False and db_user.id == user.id:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Não é possível desativar o próprio usuário',
+        )
+
     # Verifica conflitos apenas para os campos presentes na atualização
     conflict_keys = {
         k: patch[k]
@@ -655,6 +666,12 @@ async def create_user_promo(
         )
 
     _ensure_user_in_active_org(db_user, active_org, user)
+
+    if payload.data_promo > datetime.now(FUSO_LOCAL).date():
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='A data da promoção não pode ser futura',
+        )
 
     await validate_promo_hierarchy(
         session, user_id, payload.p_g, payload.data_promo

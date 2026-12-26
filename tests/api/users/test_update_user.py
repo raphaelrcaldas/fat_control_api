@@ -111,6 +111,24 @@ async def test_update_user_active_logs_before_and_after(
         assert json.loads(log.after) == {'active': active_after}
 
 
+async def test_update_user_nao_desativa_a_si_mesmo(
+    client, session, user_with_update_permission, make_org_token
+):
+    """Nem com a permissão: perderia o próprio acesso e os vínculos."""
+    user = user_with_update_permission
+    token = await make_org_token(user)
+
+    response = await client.put(
+        f'/users/{user.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'active': False},
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    await session.refresh(user)
+    assert user.active is True
+
+
 async def test_update_user_nao_move_de_unidade(
     client, session, users, user_with_update_permission, make_org_token
 ):
