@@ -57,6 +57,14 @@ router = APIRouter(prefix='/users', tags=['users'])
 FUSO_LOCAL = ZoneInfo('America/Sao_Paulo')
 
 
+def _ensure_promo_nao_futura(data: date | None) -> None:
+    if data and data > datetime.now(FUSO_LOCAL).date():
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='A data da promoção não pode ser futura',
+        )
+
+
 def _ensure_user_in_active_org(
     db_user: User, active_org: str | None, requester: User
 ) -> None:
@@ -192,6 +200,8 @@ async def create_user(
     active_org: ActiveOrg,
     user: Annotated[User, Depends(permission_checker('users', 'create'))],
 ):
+    _ensure_promo_nao_futura(payload.ult_promo)
+
     # Verifica conflitos de unicidade
     await check_user_conflicts(
         session,
@@ -456,6 +466,8 @@ async def update_user(
             detail='Não é possível desativar o próprio usuário',
         )
 
+    _ensure_promo_nao_futura(patch.get('ult_promo'))
+
     # Verifica conflitos apenas para os campos presentes na atualização
     conflict_keys = {
         k: patch[k]
@@ -667,11 +679,7 @@ async def create_user_promo(
 
     _ensure_user_in_active_org(db_user, active_org, user)
 
-    if payload.data_promo > datetime.now(FUSO_LOCAL).date():
-        raise HTTPException(
-            status_code=HTTPStatus.BAD_REQUEST,
-            detail='A data da promoção não pode ser futura',
-        )
+    _ensure_promo_nao_futura(payload.data_promo)
 
     await validate_promo_hierarchy(
         session, user_id, payload.p_g, payload.data_promo

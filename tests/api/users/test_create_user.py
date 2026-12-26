@@ -63,6 +63,29 @@ async def test_create_user_success(
     assert db_user.first_login is True
 
 
+async def test_create_user_ult_promo_futura(
+    client, session, user_with_create_permission, make_org_token
+):
+    """A última promoção não pode ser futura."""
+    token = await make_org_token(user_with_create_permission)
+
+    response = await client.post(
+        '/users/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={
+            'p_g': '2s',
+            'nome_guerra': 'novo_usuario',
+            'saram': '9876545',
+            'ult_promo': '2999-01-01',
+        },
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert not await session.scalar(
+        select(User).where(User.saram == '9876545')
+    )
+
+
 async def test_create_user_apenas_obrigatorios(
     client, session, user_with_create_permission, make_org_token
 ):

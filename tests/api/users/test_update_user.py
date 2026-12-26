@@ -111,6 +111,29 @@ async def test_update_user_active_logs_before_and_after(
         assert json.loads(log.after) == {'active': active_after}
 
 
+async def test_update_user_ult_promo_futura(
+    client, session, users, user_with_update_permission, make_org_token
+):
+    """A última promoção não pode ser futura; limpar continua valendo."""
+    token = await make_org_token(user_with_update_permission)
+    _, other_user = users
+    antes = other_user.ult_promo
+
+    for valor, status in (
+        ('2999-01-01', HTTPStatus.BAD_REQUEST),
+        (None, HTTPStatus.OK),
+    ):
+        response = await client.put(
+            f'/users/{other_user.id}',
+            headers={'Authorization': f'Bearer {token}'},
+            json={'ult_promo': valor},
+        )
+        assert response.status_code == status
+        await session.refresh(other_user)
+        esperado = antes if status != HTTPStatus.OK else None
+        assert other_user.ult_promo == esperado
+
+
 async def test_update_user_nao_desativa_a_si_mesmo(
     client, session, user_with_update_permission, make_org_token
 ):
