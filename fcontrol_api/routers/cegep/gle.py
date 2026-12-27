@@ -14,6 +14,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import func as sql_func
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -242,7 +243,21 @@ async def delete_localidade(
         )
 
     before = snapshot_localidade(loc)
+    # Trecho de missão salva segura a localidade por FK RESTRICT: o banco
+    # recusa e a rota traduz em 409. A missão pode ser de outra unidade, então
+    # a mensagem não diz qual é.
     await session.delete(loc)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                'Localidade usada em missão salva de GLE. '
+                'Não é possível excluí-la.'
+            ),
+        )
 
     await log_user_action(
         session=session,
