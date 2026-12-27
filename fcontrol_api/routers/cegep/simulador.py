@@ -50,6 +50,7 @@ from fcontrol_api.services.custos.referencias import (
     nomes_cidades,
 )
 from fcontrol_api.utils.responses import success_response
+from fcontrol_api.utils.strings import escape_like
 
 CENTAVO = Decimal('0.01')
 
@@ -110,19 +111,24 @@ async def buscar_cidades_pernoite(
     )
 
     usos = func.coalesce(usos_sub.c.usos, 0).label('usos')
+    termo = escape_like(search.strip())
+    nome = func.unaccent(Cidade.nome)
 
     stmt = (
         select(Cidade, usos)
         .outerjoin(usos_sub, usos_sub.c.cidade_id == Cidade.codigo)
-        .order_by(usos.desc(), Cidade.nome.asc(), Cidade.codigo)
+        .order_by(
+            usos.desc(),
+            # Entre as de mesmo uso, quem começa pelo termo vem antes.
+            nome.ilike(func.unaccent(f'{termo}%')).desc(),
+            Cidade.nome.asc(),
+            Cidade.codigo,
+        )
         .limit(limit)
     )
 
-    termo = search.strip()
     if termo:
-        stmt = stmt.where(
-            func.unaccent(Cidade.nome).ilike(func.unaccent(f'%{termo}%'))
-        )
+        stmt = stmt.where(nome.ilike(func.unaccent(f'%{termo}%')))
 
     rows = (await session.execute(stmt)).all()
 

@@ -124,6 +124,85 @@ async def test_list_filter_busca(client, session, users, token):
     assert items[0]['nome'] == 'Operação Singular'
 
 
+async def test_list_search_ignora_acento(client, session, users, token):
+    user, _ = users
+    session.add_all([
+        OperacaoFactory(created_by=user.id, nome='TÍNIA'),
+        OperacaoFactory(created_by=user.id, documento_referencia='Instrução'),
+        OperacaoFactory(created_by=user.id, nome='Outra Coisa'),
+    ])
+    await session.commit()
+
+    for q in ('tinia', 'instrucao'):
+        resp = await client.get(BASE, params={'q': q}, headers=_auth(token))
+        assert len(resp.json()['data']['items']) == 1
+
+
+async def test_list_search_coringa_e_texto_comum(
+    client, session, users, token
+):
+    user, _ = users
+    session.add_all([
+        OperacaoFactory(created_by=user.id, nome='Alfa'),
+        OperacaoFactory(created_by=user.id, nome='Meta 100%'),
+    ])
+    await session.commit()
+
+    resp = await client.get(BASE, params={'q': '%'}, headers=_auth(token))
+    nomes = [op['nome'] for op in resp.json()['data']['items']]
+    assert nomes == ['Meta 100%']
+
+
+async def test_counts_seguem_os_filtros_menos_o_status(
+    client, session, users, token
+):
+    user, _ = users
+    comum = {
+        'created_by': user.id,
+        'tipo': 'manobra',
+        'data_inicio': date(2025, 6, 1),
+        'data_fim': date(2025, 6, 10),
+    }
+    session.add_all([
+        OperacaoFactory(**comum, nome='Alfa 1', status='encerrada'),
+        OperacaoFactory(**comum, nome='Alfa 2', status='andamento'),
+        # Cada uma fora por um filtro: busca, tipo e período.
+        OperacaoFactory(**comum, nome='Bravo', status='encerrada'),
+        OperacaoFactory(
+            **comum | {'tipo': 'exercicio'}, nome='Alfa 3', status='encerrada'
+        ),
+        OperacaoFactory(
+            **comum
+            | {'data_inicio': date(2024, 6, 1), 'data_fim': date(2024, 6, 2)},
+            nome='Alfa 4',
+            status='encerrada',
+        ),
+    ])
+    await session.commit()
+
+    resp = await client.get(
+        BASE,
+        params={
+            'q': 'alfa',
+            'tipo': 'manobra',
+            'date_start': '2025-01-01',
+            'date_end': '2025-12-31',
+            'status': 'encerrada',
+        },
+        headers=_auth(token),
+    )
+
+    data = resp.json()['data']
+    assert [i['nome'] for i in data['items']] == ['Alfa 1']
+    assert data['counts'] == {
+        'todas': 2,
+        'andamento': 1,
+        'encerrada': 1,
+        'planejada': 0,
+        'cancelada': 0,
+    }
+
+
 async def test_list_filter_date_overlap(client, session, users, token):
     user, _ = users
     session.add_all([

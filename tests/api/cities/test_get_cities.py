@@ -63,6 +63,33 @@ async def test_get_cities_case_insensitive(client, token):
     assert len(data_lower) == len(data_upper)
 
 
+async def test_get_cities_quem_comeca_pelo_termo_vem_antes(client, token):
+    # Belo Horizonte vem antes no alfabeto e também contém "ri".
+    for rota in ('/cities/', '/cegep/missoes/pernoites/cidades'):
+        response = await client.get(
+            rota,
+            params={'search': 'ri'},
+            headers={'Authorization': f'Bearer {token}'},
+        )
+
+        nomes = [c['nome'] for c in response.json()['data']]
+        assert nomes[:3] == ['Rio Branco', 'Rio de Janeiro', 'Belo Horizonte']
+
+
+@pytest.mark.parametrize('termo', ['%', '_'])
+@pytest.mark.parametrize(
+    'rota', ['/cities/', '/cegep/missoes/pernoites/cidades']
+)
+async def test_get_cities_coringa_e_texto_comum(client, token, rota, termo):
+    response = await client.get(
+        rota,
+        params={'search': termo},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.json()['data'] == []
+
+
 async def test_get_cities_no_results(client, token):
     """Testa que busca sem resultados retorna lista vazia."""
     response = await client.get(

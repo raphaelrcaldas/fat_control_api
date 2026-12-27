@@ -27,7 +27,7 @@ class OperacaoCreate(BaseModel):
     @model_validator(mode='after')
     def _periodo(self) -> 'OperacaoCreate':
         if self.data_fim < self.data_inicio:
-            raise ValueError('data_fim deve ser maior ou igual a data_inicio')
+            raise ValueError('O término deve ser igual ou posterior ao início')
         return self
 
 

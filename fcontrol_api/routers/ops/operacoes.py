@@ -55,6 +55,7 @@ from fcontrol_api.schemas.users import UserPublic
 from fcontrol_api.security import ActiveOrg, permission_checker
 from fcontrol_api.services.logs import log_user_action
 from fcontrol_api.utils.responses import success_response
+from fcontrol_api.utils.strings import escape_like
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 
@@ -176,12 +177,26 @@ async def list_operacoes(
     date_end: Annotated[date | None, Query()] = None,
     q: Annotated[str | None, Query()] = None,
 ):
-    base = Operacao.uae == active_org
+    filtros = [Operacao.uae == active_org]
+    if tipo:
+        filtros.append(Operacao.tipo == tipo)
+    if date_start:
+        filtros.append(Operacao.data_fim >= date_start)
+    if date_end:
+        filtros.append(Operacao.data_inicio <= date_end)
+    if q:
+        like = sql_func.unaccent(f'%{escape_like(q)}%')
+        filtros.append(
+            or_(
+                sql_func.unaccent(Operacao.nome).ilike(like),
+                sql_func.unaccent(Operacao.documento_referencia).ilike(like),
+            )
+        )
 
-    # Contadores por status (independentes dos filtros de status)
+    # Contadores das abas: seguem os demais filtros, menos o de status.
     counts_rows = await session.execute(
         select(Operacao.status, sql_func.count())
-        .where(base)
+        .where(*filtros)
         .group_by(Operacao.status)
     )
     by_status = {s: c for s, c in counts_rows.all()}
@@ -193,23 +208,9 @@ async def list_operacoes(
         cancelada=by_status.get('cancelada', 0),
     )
 
-    query = select(Operacao).where(base)
+    query = select(Operacao).where(*filtros)
     if status:
         query = query.where(Operacao.status == status)
-    if tipo:
-        query = query.where(Operacao.tipo == tipo)
-    if date_start:
-        query = query.where(Operacao.data_fim >= date_start)
-    if date_end:
-        query = query.where(Operacao.data_inicio <= date_end)
-    if q:
-        like = f'%{q}%'
-        query = query.where(
-            or_(
-                Operacao.nome.ilike(like),
-                Operacao.documento_referencia.ilike(like),
-            )
-        )
     query = query.order_by(Operacao.data_inicio.desc(), Operacao.id.desc())
 
     ops = (await session.scalars(query)).unique().all()
@@ -501,7 +502,7 @@ async def update_operacao(
     if nova_fim < nova_ini:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
-            detail='data_fim deve ser maior ou igual a data_inicio',
+            detail='O término deve ser igual ou posterior ao início',
         )
     # Encurtar o período não pode deixar etapa associada fora dele
     # (mesmo contrato imposto nas candidatas e no associar).
