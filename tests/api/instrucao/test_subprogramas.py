@@ -9,6 +9,7 @@ from datetime import date
 from http import HTTPStatus
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from fcontrol_api.models.instrucao.subprogramas import (
     Paop,
@@ -198,6 +199,103 @@ async def test_delete_em_paop_409(client, session, token):
     resp = await client.delete(f'{URL}{subprograma_id}', headers=_auth(token))
     assert resp.status_code == HTTPStatus.CONFLICT
     assert 'PAOP' in resp.json()['message']
+
+
+def _cegar_checagem(monkeypatch, session, trecho):
+    """Faz a checagem anterior ao commit não ver o que outra requisição
+    gravou no meio: quem recusa passa a ser o Postgres."""
+    scalar_original = session.scalar
+    cegadas = []
+
+    async def checagem_cega(stmt, *args, **kwargs):
+        if trecho in str(stmt):
+            cegadas.append(stmt)
+            return None
+        return await scalar_original(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(session, 'scalar', checagem_cega)
+    return cegadas
+
+
+@pytest.mark.parametrize('metodo', ['post', 'put'])
+async def test_codigo_repetido_em_corrida_409(
+    client, session, token, monkeypatch, metodo
+):
+    await client.post(URL, headers=_auth(token), json=_payload())
+    url = URL
+    if metodo == 'put':
+        outro = await client.post(
+            URL, headers=_auth(token), json=_payload(codigo='SPFO-02')
+        )
+        url = f'{URL}{outro.json()["data"]["id"]}'
+
+    cegadas = _cegar_checagem(monkeypatch, session, 'subprogramas.codigo =')
+
+    resp = await getattr(client, metodo)(
+        url, headers=_auth(token), json=_payload()
+    )
+    assert resp.status_code == HTTPStatus.CONFLICT
+    assert resp.json()['message'] == 'Código já cadastrado nesta organização'
+    assert cegadas
+
+
+async def test_delete_incluido_em_paop_no_meio_409(
+    client, session, token, monkeypatch
+):
+    criado = await client.post(URL, headers=_auth(token), json=_payload())
+    subprograma_id = criado.json()['data']['id']
+    paop = Paop(
+        uae='11gt',
+        ano=2026,
+        data_ini=date(2026, 1, 1),
+        data_fim=date(2026, 12, 31),
+    )
+    session.add(paop)
+    await session.flush()
+    session.add(
+        PaopSubprograma(paop_id=paop.id, subprograma_id=subprograma_id)
+    )
+    await session.commit()
+
+    cegadas = _cegar_checagem(monkeypatch, session, 'count(')
+
+    resp = await client.delete(f'{URL}{subprograma_id}', headers=_auth(token))
+    assert resp.status_code == HTTPStatus.CONFLICT
+    assert resp.json()['message'] == (
+        'Subprograma incluído em PAOP não pode ser removido'
+    )
+    assert cegadas
+
+
+@pytest.mark.parametrize('metodo', ['post', 'put', 'delete'])
+async def test_outra_violacao_nao_vira_409(
+    client, session, token, monkeypatch, metodo
+):
+    criado = await client.post(URL, headers=_auth(token), json=_payload())
+    url = URL if metodo == 'post' else f'{URL}{criado.json()["data"]["id"]}'
+    kwargs = {'headers': _auth(token)}
+    if metodo != 'delete':
+        kwargs['json'] = _payload(codigo='SPFO-02')
+
+    async def outra_violacao():
+        raise IntegrityError('commit', {}, Exception('fk_qualquer'))
+
+    monkeypatch.setattr(session, 'commit', outra_violacao)
+
+    with pytest.raises(IntegrityError):
+        await getattr(client, metodo)(url, **kwargs)
+
+
+@pytest.mark.parametrize('metodo', ['put', 'delete'])
+@pytest.mark.parametrize('subprograma_id', [0, 2_147_483_648])
+async def test_id_fora_da_faixa_404(client, token, metodo, subprograma_id):
+    kwargs = {'headers': _auth(token)}
+    if metodo == 'put':
+        kwargs['json'] = _payload()
+
+    resp = await getattr(client, metodo)(f'{URL}{subprograma_id}', **kwargs)
+    assert resp.status_code == HTTPStatus.NOT_FOUND
+    assert resp.json()['message'] == 'Subprograma não encontrado'
 
 
 @pytest.mark.parametrize(

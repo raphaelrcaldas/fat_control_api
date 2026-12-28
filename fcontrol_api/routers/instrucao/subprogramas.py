@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func as sa_func
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.database import get_session
@@ -19,6 +20,7 @@ from fcontrol_api.schemas.instrucao.subprogramas import (
 )
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import ActiveOrg, permission_checker
+from fcontrol_api.utils.path_ids import INTEGER_MAX, path_id
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -35,6 +37,8 @@ UpdateSubprograma = Depends(
 DeleteSubprograma = Depends(
     permission_checker('instrucao.subprogramas', 'delete')
 )
+
+SubprogramaId = path_id('Subprograma não encontrado', maximo=INTEGER_MAX)
 
 
 @router.get(
@@ -108,7 +112,17 @@ async def create_subprograma(
         observacoes=dados.observacoes,
     )
     session.add(subprograma)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # POST/PUT concorrente com o mesmo código passa pela checagem acima.
+        await session.rollback()
+        if 'uq_subprogramas_uae_codigo' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Código já cadastrado nesta organização',
+        ) from exc
     await session.refresh(subprograma)
 
     return success_response(
@@ -123,7 +137,7 @@ async def create_subprograma(
     dependencies=[UpdateSubprograma],
 )
 async def update_subprograma(
-    subprograma_id: int,
+    subprograma_id: SubprogramaId,
     dados: SubprogramaUpdate,
     session: Session,
     active_org: ActiveOrg,
@@ -176,7 +190,17 @@ async def update_subprograma(
     subprograma.func = dados.func
     subprograma.observacoes = dados.observacoes
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # POST/PUT concorrente com o mesmo código passa pela checagem acima.
+        await session.rollback()
+        if 'uq_subprogramas_uae_codigo' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Código já cadastrado nesta organização',
+        ) from exc
     await session.refresh(subprograma)
 
     return success_response(
@@ -191,7 +215,7 @@ async def update_subprograma(
     dependencies=[DeleteSubprograma],
 )
 async def delete_subprograma(
-    subprograma_id: int,
+    subprograma_id: SubprogramaId,
     session: Session,
     active_org: ActiveOrg,
 ):
@@ -223,6 +247,16 @@ async def delete_subprograma(
         )
 
     await session.delete(subprograma)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # Um PAOP pode incluir o subprograma depois da contagem acima.
+        await session.rollback()
+        if 'paop_subprogramas_subprograma_id_fkey' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail='Subprograma incluído em PAOP não pode ser removido',
+        ) from exc
 
     return success_response(message='Subprograma removido com sucesso')
