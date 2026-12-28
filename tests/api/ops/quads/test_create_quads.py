@@ -174,6 +174,48 @@ async def test_create_quad_duplicate_fails(client, session, trip, token):
     assert 'já registrado' in resp['message']
 
 
+async def test_lote_recusado_diz_as_datas_repetidas(
+    client, session, trip, token
+):
+    """Tudo ou nada: cita só as repetidas do lote, no máximo cinco."""
+    headers = {'Authorization': f'Bearer {token}'}
+
+    async def lancar(*dias, tipo=1):
+        return await client.post(
+            '/ops/quads/',
+            json=[
+                {
+                    'value': f'2026-01-{dia:02}',
+                    'type_id': tipo,
+                    'description': None,
+                    'trip_id': trip.id,
+                }
+                for dia in dias
+            ],
+            headers=headers,
+        )
+
+    await lancar(4, 2, 20)
+    # Mesma data em outro quadrinho não conta.
+    await lancar(3, tipo=2)
+
+    resp = await lancar(1, 2, 3, 4, 5)
+    assert resp.status_code == HTTPStatus.BAD_REQUEST
+    assert resp.json()['message'] == (
+        'Quadrinho já registrado em 02/01/2026, 04/01/2026. '
+        'Nada foi adicionado.'
+    )
+
+    await lancar(5, 6, 7, 8)
+    resp = await lancar(*range(1, 10))
+    assert '06/01/2026, 07/01/2026 e mais 1.' in resp.json()['message']
+
+    gravados = await session.scalars(
+        select(Quad.value).where(Quad.trip_id == trip.id, Quad.type_id == 1)
+    )
+    assert sorted(d.day for d in gravados) == [2, 4, 5, 6, 7, 8, 20]
+
+
 async def test_create_quad_same_value_different_type_success(
     client, session, trip, token
 ):

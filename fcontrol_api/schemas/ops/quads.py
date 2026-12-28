@@ -2,7 +2,7 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import Body
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from fcontrol_api.schemas.funcoes import BaseFunc
 from fcontrol_api.schemas.users import UserPublic
@@ -57,13 +57,17 @@ class QuadsGroupSchema(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+# Em minúscula: a Escala acha o grupo pela sigla.
+SiglaGrupo = Annotated[str, StringConstraints(to_lower=True)]
+
+
 class QuadsGroupCreate(BaseModel):
-    short: str = Field(min_length=1, max_length=50)
+    short: SiglaGrupo = Field(min_length=1, max_length=50)
     long: str = Field(min_length=1, max_length=150)
 
 
 class QuadsGroupUpdate(BaseModel):
-    short: str | None = Field(default=None, min_length=1, max_length=50)
+    short: SiglaGrupo | None = Field(default=None, min_length=1, max_length=50)
     long: str | None = Field(default=None, min_length=1, max_length=150)
 
 
@@ -77,11 +81,14 @@ class QuadsGroupOut(BaseModel):
 class QuadsTypeCreate(BaseModel):
     short: str = Field(min_length=1, max_length=50)
     long: str = Field(min_length=1, max_length=150)
+    funcs: list[str] = Field(default_factory=list)
 
 
 class QuadsTypeUpdate(BaseModel):
     short: str | None = Field(default=None, min_length=1, max_length=50)
     long: str | None = Field(default=None, min_length=1, max_length=150)
+    # Substitui o conjunto inteiro; ausente, as funções ficam como estão.
+    funcs: list[str] | None = None
 
 
 class QuadsTypeOut(BaseModel):
@@ -91,17 +98,6 @@ class QuadsTypeOut(BaseModel):
     long: str
     funcs_list: list[str]
     model_config = ConfigDict(from_attributes=True)
-
-
-class QuadsFuncsSet(BaseModel):
-    """Define o conjunto de funções que concorrem a um tipo.
-
-    Substitui a associação inteira (operação declarativa). As funções são
-    validadas na rota contra as que a org opera (`funcoes_uae`) — funções
-    esporádicas (ml/md) simplesmente não são cadastradas na prática.
-    """
-
-    funcs: list[str] = Field(default_factory=list)
 
 
 class TripQuadInfo(BaseFunc):
@@ -142,9 +138,35 @@ class QuadsOrfaoEntry(BaseModel):
 
 
 class QuadsOrfaosDelete(BaseModel):
+    tipo_quad: int
     trip_ids: list[int] = Field(min_length=1)
 
 
 class QuadsOrfaosDeleteResponse(BaseModel):
     deleted: int
     trips: int
+
+
+class QuadsEqualizacaoItem(BaseModel):
+    """O que sai de um tripulante: primeiro os lastros, depois as datas mais
+    antigas, até `ate`."""
+
+    trip: TripQuadInfo
+    total: int
+    lastros: int
+    datas: int
+    ate: date | None
+
+
+class QuadsEqualizacao(BaseModel):
+    """Sem nada a sugerir, `por_tripulante` é 0 e as listas vêm vazias."""
+
+    por_tripulante: int
+    ids: list[int]
+    itens: list[QuadsEqualizacaoItem]
+
+
+class QuadsEqualizacaoDelete(BaseModel):
+    funcao: str
+    tipo_quad: int
+    ids: list[int] = Field(min_length=1)

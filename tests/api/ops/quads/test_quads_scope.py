@@ -23,12 +23,12 @@ def _auth(token):
     return {'Authorization': f'Bearer {token}'}
 
 
-async def _mk_trip(session, *, uae, active, **user_kwargs):
+async def _mk_trip(session, *, uae, active, func='mc', **user_kwargs):
     user = UserFactory(unidade=uae, **user_kwargs)
     user.active = active
     session.add(user)
     await session.flush()
-    trip = TripFactory(user_id=user.id, uae=uae, active=active)
+    trip = TripFactory(user_id=user.id, uae=uae, active=active, func=func)
     session.add(trip)
     await session.flush()
     return trip
@@ -68,7 +68,11 @@ async def test_orfaos_ordenados_por_antiguidade(client, session, token):
         session.add(QuadFactory(trip_id=trip.id))
     await session.commit()
 
-    resp = await client.get(ORFAOS_URL, headers=_auth(token))
+    resp = await client.get(
+        ORFAOS_URL,
+        params={'funcao': 'mc', 'tipo_quad': 1},
+        headers=_auth(token),
+    )
     assert resp.status_code == HTTPStatus.OK
     esperado = [
         trips['um_t'].id,
@@ -92,7 +96,7 @@ async def test_orfaos_delete_nao_remove_de_outra_org(client, session, token):
     resp = await client.request(
         'DELETE',
         ORFAOS_URL,
-        json={'trip_ids': [trip1.id]},
+        json={'trip_ids': [trip1.id], 'tipo_quad': 1},
         headers=_auth(token),
     )
     assert resp.status_code == HTTPStatus.OK
@@ -114,7 +118,7 @@ async def test_orfaos_delete_da_propria_org_remove(
     resp = await client.request(
         'DELETE',
         ORFAOS_URL,
-        json={'trip_ids': [trip1.id]},
+        json={'trip_ids': [trip1.id], 'tipo_quad': 1},
         headers=_auth(admin_1gt_token),
     )
     assert resp.status_code == HTTPStatus.OK
@@ -122,6 +126,68 @@ async def test_orfaos_delete_da_propria_org_remove(
     session.expire_all()
     gone = await session.get(Quad, quad.id)
     assert gone is None
+
+
+async def test_orfaos_exige_permissao_de_excluir(
+    client, session, users, conceder, make_org_token
+):
+    """Lançar e editar quadrinho não basta para a limpeza."""
+    trip = await _mk_trip(session, uae='11gt', active=False)
+    quad = QuadFactory(trip_id=trip.id)
+    session.add(quad)
+    await session.commit()
+    _, outro = users
+    await conceder(outro, 'ops.quadrinhos', 'view', 'create', 'update')
+    tok = await make_org_token(outro, active_org='11gt')
+
+    async def pedir():
+        lista = await client.get(
+            ORFAOS_URL,
+            params={'funcao': 'mc', 'tipo_quad': 1},
+            headers=_auth(tok),
+        )
+        limpeza = await client.request(
+            'DELETE',
+            ORFAOS_URL,
+            json={'trip_ids': [trip.id], 'tipo_quad': 1},
+            headers=_auth(tok),
+        )
+        return lista.status_code, limpeza.status_code
+
+    assert await pedir() == (HTTPStatus.FORBIDDEN, HTTPStatus.FORBIDDEN)
+    await conceder(outro, 'ops.quadrinhos', 'delete')
+    assert await pedir() == (HTTPStatus.OK, HTTPStatus.OK)
+
+
+async def test_orfaos_so_da_funcao_e_do_quadrinho(client, session, token):
+    """Lista e limpeza valem só para a função e o quadrinho pedidos."""
+    mc = await _mk_trip(session, uae='11gt', active=False)
+    lm = await _mk_trip(session, uae='11gt', active=False, func='lm')
+    do_tipo = QuadFactory(trip_id=mc.id)
+    outro_tipo = QuadFactory(trip_id=mc.id, type_id=2)
+    outra_funcao = QuadFactory(trip_id=lm.id)
+    session.add_all([do_tipo, outro_tipo, outra_funcao])
+    await session.commit()
+    ids = [q.id for q in (do_tipo, outro_tipo, outra_funcao)]
+
+    resp = await client.get(
+        ORFAOS_URL,
+        params={'funcao': 'mc', 'tipo_quad': 1},
+        headers=_auth(token),
+    )
+    assert [
+        (e['trip']['id'], e['quads_count']) for e in resp.json()['data']
+    ] == [(mc.id, 1)]
+
+    resp = await client.request(
+        'DELETE',
+        ORFAOS_URL,
+        json={'trip_ids': [mc.id], 'tipo_quad': 1},
+        headers=_auth(token),
+    )
+    assert resp.json()['data'] == {'deleted': 1, 'trips': 1}
+    restam = await session.scalars(select(Quad.id).where(Quad.id.in_(ids)))
+    assert sorted(restam) == sorted(ids[1:])
 
 
 async def test_create_recusa_tipo_de_outra_org(client, session, trip, token):

@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import date
 from http import HTTPStatus
 from typing import Annotated
 
@@ -25,7 +26,9 @@ from fcontrol_api.schemas.ops.quads import (
     QuadOrfaoTripInfo,
     QuadPublic,
     QuadSchema,
-    QuadsFuncsSet,
+    QuadsEqualizacao,
+    QuadsEqualizacaoDelete,
+    QuadsEqualizacaoItem,
     QuadsGroupCreate,
     QuadsGroupOut,
     QuadsGroupSchema,
@@ -52,6 +55,25 @@ router = APIRouter(prefix='/quads', tags=['quads'])
 ManageQuads = Depends(permission_checker('ops.quadrinhos', 'create'))
 UpdateQuads = Depends(permission_checker('ops.quadrinhos', 'update'))
 DeleteQuads = Depends(permission_checker('ops.quadrinhos', 'delete'))
+
+# Equalização: quem tem menos fica com EQUALIZAR_MANTER, e só se sugere a
+# partir de EQUALIZAR_MINIMO, para não voltar a cada lançamento.
+EQUALIZAR_MANTER = 5
+EQUALIZAR_MINIMO = 10
+
+# Datas repetidas citadas na recusa de um lançamento, para caber no aviso.
+MAX_DATAS_AVISO = 5
+
+
+def _concorrentes(active_org: str, funcao: str) -> list:
+    """Quem aparece no quadro. A equalização conta os mesmos."""
+    return [
+        Tripulante.uae == active_org,
+        Tripulante.active,
+        Tripulante.func == funcao,
+        Tripulante.oper != 'al',
+        Tripulante.data_op.is_not(None),
+    ]
 
 
 @router.post(
@@ -96,32 +118,42 @@ async def create_quad(
             detail='Tipo de quadrinho não encontrado',
         )
 
-    insert_quads = []
-    for quad in quads:
-        if quad.value is not None:
-            db_quad = await session.scalar(
-                select(Quad).where(
-                    (Quad.value == quad.value)
-                    & (Quad.type_id == quad.type_id)
-                    & (Quad.trip_id == quad.trip_id)
-                )
-            )
+    # Tudo ou nada: a recusa diz quais datas já existem.
+    pedidos = {
+        (quad.trip_id, quad.type_id, quad.value)
+        for quad in quads
+        if quad.value
+    }
+    existentes = await session.execute(
+        select(Quad.trip_id, Quad.type_id, Quad.value).where(
+            Quad.trip_id.in_(trip_ids),
+            Quad.type_id.in_(type_ids),
+            Quad.value.in_({value for *_, value in pedidos}),
+        )
+    )
+    repetidas = sorted({
+        row.value for row in existentes if tuple(row) in pedidos
+    })
+    if repetidas:
+        datas = ', '.join(f'{d:%d/%m/%Y}' for d in repetidas[:MAX_DATAS_AVISO])
+        if len(repetidas) > MAX_DATAS_AVISO:
+            datas += f' e mais {len(repetidas) - MAX_DATAS_AVISO}'
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=(
+                f'Quadrinho já registrado em {datas}. Nada foi adicionado.'
+            ),
+        )
 
-            if db_quad:
-                raise HTTPException(
-                    status_code=HTTPStatus.BAD_REQUEST,
-                    detail='Quadrinho já registrado',
-                )
-
-        quad_db = Quad(
+    insert_quads = [
+        Quad(
             value=quad.value,
             description=quad.description,
             type_id=quad.type_id,
             trip_id=quad.trip_id,
         )
-
-        insert_quads.append(quad_db)
-
+        for quad in quads
+    ]
     session.add_all(insert_quads)
 
     # Notifica o tripulante no PORTAL (audiencia 'tripulante': quadrinho é
@@ -210,13 +242,7 @@ async def list_quads(
     proj: str | None = None,
 ):
     # 1. CTE para obter os IDs dos tripulantes que correspondem aos filtros
-    trip_filters = [
-        Tripulante.uae == active_org,
-        Tripulante.active,
-        Tripulante.func == funcao,
-        Tripulante.oper != 'al',
-        Tripulante.data_op.is_not(None),
-    ]
+    trip_filters = _concorrentes(active_org, funcao)
 
     # Sem `proj`, o quadro considera todos os projetos operados pela org.
     # Sem distinguir caixa: o modelo passou a `KC-390` por SQL avulso e a
@@ -321,9 +347,11 @@ async def list_quads(
     '/orfaos',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[QuadsOrfaoEntry]],
-    dependencies=[ManageQuads],
+    dependencies=[DeleteQuads],
 )
-async def list_orphan_quads(session: Session, active_org: ActiveOrg):
+async def list_orphan_quads(
+    session: Session, active_org: ActiveOrg, funcao: str, tipo_quad: int
+):
     query = (
         select(Tripulante, func.count(Quad.id).label('quads_count'))
         .join(Quad, Quad.trip_id == Tripulante.id)
@@ -332,6 +360,8 @@ async def list_orphan_quads(session: Session, active_org: ActiveOrg):
         .where(
             Tripulante.uae == active_org,
             Tripulante.active.is_(False),
+            Tripulante.func == funcao,
+            Quad.type_id == tipo_quad,
         )
         .group_by(Tripulante.id, User.id, PostoGrad.ant)
         .options(selectinload(Tripulante.user).selectinload(User.posto))
@@ -346,8 +376,6 @@ async def list_orphan_quads(session: Session, active_org: ActiveOrg):
     result = await session.execute(query)
     rows = result.all()
 
-    # A função é omitida: tripulante desativado não tem função operacional
-    # relevante no contexto de limpeza de órfãos.
     response = [
         QuadsOrfaoEntry(
             trip=QuadOrfaoTripInfo.model_validate(trip),
@@ -362,7 +390,7 @@ async def list_orphan_quads(session: Session, active_org: ActiveOrg):
 @router.delete(
     '/orfaos',
     response_model=ApiResponse[QuadsOrfaosDeleteResponse],
-    dependencies=[ManageQuads],
+    dependencies=[DeleteQuads],
 )
 async def delete_orphan_quads(
     payload: QuadsOrfaosDelete, session: Session, active_org: ActiveOrg
@@ -377,7 +405,10 @@ async def delete_orphan_quads(
     deleted = 0
     if valid_ids:
         result = await session.execute(
-            delete(Quad).where(Quad.trip_id.in_(valid_ids))
+            delete(Quad).where(
+                Quad.trip_id.in_(valid_ids),
+                Quad.type_id == payload.tipo_quad,
+            )
         )
         await session.commit()
         deleted = result.rowcount
@@ -388,6 +419,115 @@ async def delete_orphan_quads(
             f'{deleted} quadrinho(s) de {len(valid_ids)} '
             f'tripulante(s) removido(s)'
         ),
+    )
+
+
+async def _equalizacao(
+    session: AsyncSession,
+    active_org: str,
+    funcao: str,
+    tipo_quad: int,
+    *,
+    travar: bool = False,
+) -> QuadsEqualizacao:
+    """Quadrinhos em comum que podem sair, a mesma quantidade de cada um."""
+    trips = (
+        await session.scalars(
+            select(Tripulante)
+            .options(selectinload(Tripulante.user).selectinload(User.posto))
+            .where(*_concorrentes(active_org, funcao))
+            .order_by(Tripulante.data_op, Tripulante.id)
+        )
+    ).all()
+
+    query = (
+        select(Quad.id, Quad.trip_id, Quad.value)
+        .where(
+            Quad.trip_id.in_([trip.id for trip in trips]),
+            Quad.type_id == tipo_quad,
+        )
+        .order_by(Quad.id)
+    )
+    if travar:
+        query = query.with_for_update()
+
+    # Lastros primeiro, depois as datas mais antigas: a ordem em que saem.
+    # Em Python porque o banco ordena antes de esperar a trava, e a data
+    # pode mudar nessa espera.
+    quads_do_tipo = sorted(
+        await session.execute(query),
+        key=lambda quad: (quad.value or date.min, quad.id),
+    )
+    por_trip = defaultdict(list)
+    for quad in quads_do_tipo:
+        por_trip[quad.trip_id].append(quad)
+
+    minimo = min((len(por_trip[trip.id]) for trip in trips), default=0)
+    if minimo < EQUALIZAR_MINIMO:
+        return QuadsEqualizacao(por_tripulante=0, ids=[], itens=[])
+
+    n = minimo - EQUALIZAR_MANTER
+    ids, itens = [], []
+    for trip in trips:
+        quads = por_trip[trip.id]
+        ids += [quad.id for quad in quads[:n]]
+        datas = [quad.value for quad in quads[:n] if quad.value]
+        itens.append(
+            QuadsEqualizacaoItem(
+                trip=TripQuadInfo.model_validate(trip),
+                total=len(quads),
+                lastros=n - len(datas),
+                datas=len(datas),
+                ate=datas[-1] if datas else None,
+            )
+        )
+    return QuadsEqualizacao(por_tripulante=n, ids=ids, itens=itens)
+
+
+@router.get(
+    '/equalizacao',
+    response_model=ApiResponse[QuadsEqualizacao],
+    dependencies=[DeleteQuads],
+)
+async def get_equalizacao(
+    session: Session, active_org: ActiveOrg, funcao: str, tipo_quad: int
+):
+    return success_response(
+        data=await _equalizacao(session, active_org, funcao, tipo_quad)
+    )
+
+
+@router.delete(
+    '/equalizacao',
+    response_model=ApiResponse[None],
+    dependencies=[DeleteQuads],
+)
+async def equalizar_quads(
+    body: QuadsEqualizacaoDelete, session: Session, active_org: ActiveOrg
+):
+    """Apaga a sobra em comum. Não notifica o tripulante, por decisão."""
+    atual = await _equalizacao(
+        session, active_org, body.funcao, body.tipo_quad, travar=True
+    )
+    # Alguém lançou ou apagou depois que a janela abriu: o que o usuário
+    # conferiu já não é o que sairia.
+    if set(atual.ids) != set(body.ids):
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                'Os quadrinhos mudaram desde que a janela abriu. '
+                'Nada foi apagado: confira os números novos.'
+            ),
+        )
+
+    await session.execute(delete(Quad).where(Quad.id.in_(atual.ids)))
+    await session.commit()
+
+    return success_response(
+        message=(
+            f'{len(atual.ids)} quadrinho(s) removido(s), '
+            f'{atual.por_tripulante} de cada tripulante'
+        )
     )
 
 
@@ -578,6 +718,31 @@ async def _get_type_scoped(
     return type_db
 
 
+async def _funcs_validas(
+    funcs: list[str], session: AsyncSession, active_org: str
+) -> list[str]:
+    """Sem repetição e na ordem recebida. Só concorre ao quadrinho função que
+    a unidade opera (funcoes_uae)."""
+    funcs = list(dict.fromkeys(f.lower() for f in funcs))
+    operadas = set(
+        await session.scalars(
+            select(FuncaoUae.func_cod).where(
+                FuncaoUae.uae == active_org,
+                FuncaoUae.func_cod.in_(funcs),
+                FuncaoUae.active.is_(True),
+            )
+        )
+    )
+    if invalidas := [f for f in funcs if f not in operadas]:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail=(
+                f'Função não operada pela organização: {", ".join(invalidas)}'
+            ),
+        )
+    return funcs
+
+
 async def _type_funcs(type_id: int, session: AsyncSession) -> list[str]:
     rows = await session.scalars(
         select(QuadsFunc.func).where(QuadsFunc.type_id == type_id)
@@ -683,14 +848,17 @@ async def create_quads_type(
     active_org: ActiveOrg,
 ):
     await _get_group_scoped(group_id, session, active_org)
+    funcs = await _funcs_validas(body.funcs, session, active_org)
 
     type_db = QuadsType(group_id=group_id, short=body.short, long=body.long)
     session.add(type_db)
+    await session.flush()
+    session.add_all([QuadsFunc(type_id=type_db.id, func=f) for f in funcs])
     await session.commit()
     await session.refresh(type_db)
 
     return success_response(
-        data=_type_out(type_db, []),
+        data=_type_out(type_db, funcs),
         message='Tipo de quadrinho criado',
     )
 
@@ -708,8 +876,17 @@ async def update_quads_type(
 ):
     type_db = await _get_type_scoped(type_id, session, active_org)
 
-    for key, value in body.model_dump(exclude_unset=True).items():
+    for key, value in body.model_dump(
+        exclude_unset=True, exclude={'funcs'}
+    ).items():
         setattr(type_db, key, value)
+
+    if body.funcs is not None:
+        funcs = await _funcs_validas(body.funcs, session, active_org)
+        await session.execute(
+            delete(QuadsFunc).where(QuadsFunc.type_id == type_id)
+        )
+        session.add_all([QuadsFunc(type_id=type_id, func=f) for f in funcs])
 
     await session.commit()
     await session.refresh(type_db)
@@ -750,52 +927,3 @@ async def delete_quads_type(
     await session.commit()
 
     return success_response(message='Tipo de quadrinho removido')
-
-
-@router.put(
-    '/types/{type_id}/funcs',
-    response_model=ApiResponse[QuadsTypeOut],
-    dependencies=[ManageQuads],
-)
-async def set_quads_type_funcs(
-    type_id: int,
-    body: QuadsFuncsSet,
-    session: Session,
-    active_org: ActiveOrg,
-):
-    type_db = await _get_type_scoped(type_id, session, active_org)
-
-    # Dedup preservando a ordem informada.
-    novas_funcs = list(dict.fromkeys(f.lower() for f in body.funcs))
-
-    # Só concorre ao quadrinho função que a unidade opera (funcoes_uae).
-    if novas_funcs:
-        operadas = set(
-            await session.scalars(
-                select(FuncaoUae.func_cod).where(
-                    FuncaoUae.uae == active_org,
-                    FuncaoUae.func_cod.in_(novas_funcs),
-                    FuncaoUae.active.is_(True),
-                )
-            )
-        )
-        invalidas = [f for f in novas_funcs if f not in operadas]
-        if invalidas:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST,
-                detail=(
-                    'Função não operada pela organização: '
-                    f'{", ".join(invalidas)}'
-                ),
-            )
-
-    await session.execute(
-        delete(QuadsFunc).where(QuadsFunc.type_id == type_id)
-    )
-    session.add_all([QuadsFunc(type_id=type_id, func=f) for f in novas_funcs])
-    await session.commit()
-
-    return success_response(
-        data=_type_out(type_db, novas_funcs),
-        message='Funções do quadrinho atualizadas',
-    )

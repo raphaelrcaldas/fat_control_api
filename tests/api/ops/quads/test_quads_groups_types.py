@@ -100,7 +100,7 @@ GATED = [
     ('POST', '/groups/{g}/types', {'short': 'n', 'long': 'novo'}),
     ('PUT', '/types/{t}', {'short': 'mudou'}),
     ('DELETE', '/types/{t}', None),
-    ('PUT', '/types/{t}/funcs', {'funcs': ['oe']}),
+    ('PUT', '/types/{t}', {'funcs': ['oe']}),
 ]
 
 
@@ -231,7 +231,7 @@ async def test_put_funcs_de_type_de_outra_org_404(
     _, _, type_id = alien
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': ['oe']},
         headers=_auth(token),
     )
@@ -260,7 +260,7 @@ async def test_ids_inexistentes_404(client, token):
         (client.delete(f'{BASE}/types/999999', headers=headers), tipo),
         (
             client.put(
-                f'{BASE}/types/999999/funcs',
+                f'{BASE}/types/999999',
                 json={'funcs': []},
                 headers=headers,
             ),
@@ -374,6 +374,24 @@ async def test_update_group_so_campos_enviados(client, session, token, own):
     )
 
 
+async def test_sigla_do_grupo_gravada_em_minuscula(client, session, token):
+    """A Escala procura o grupo pela sigla em minúscula."""
+    resp = await client.post(
+        f'{BASE}/groups',
+        json={'short': 'SOBR', 'long': 'Sobreaviso'},
+        headers=_auth(token),
+    )
+    group = resp.json()['data']
+    assert (group['short'], group['long']) == ('sobr', 'Sobreaviso')
+
+    await client.put(
+        f'{BASE}/groups/{group["id"]}',
+        json={'short': 'NASC'},
+        headers=_auth(token),
+    )
+    assert (await _fresh(session, QuadsGroup, group['id'])).short == 'nasc'
+
+
 async def test_delete_group_vazio(client, session, token):
     group = await _mk_group(session, '11gt')
     group_id = group.id
@@ -408,6 +426,39 @@ async def test_create_type(client, session, token, own):
     type_db = await _fresh(session, QuadsType, data['id'])
     assert type_db.group_id == group_id
     assert await _funcs(session, data['id']) == []
+
+
+async def test_create_type_com_funcoes(client, session, token, own):
+    group_id, _ = own
+
+    resp = await client.post(
+        f'{BASE}/groups/{group_id}/types',
+        json={'short': 'novo', 'long': 'tipo novo', 'funcs': ['LM', 'pil']},
+        headers=_auth(token),
+    )
+
+    assert resp.status_code == HTTPStatus.CREATED
+    data = resp.json()['data']
+    assert data['funcs_list'] == ['lm', 'pil']
+    assert await _funcs(session, data['id']) == ['lm', 'pil']
+
+
+async def test_create_type_com_funcao_nao_operada_nao_cria(
+    client, session, token, own
+):
+    group_id, _ = own
+
+    resp = await client.post(
+        f'{BASE}/groups/{group_id}/types',
+        json={'short': 'novo', 'long': 'tipo novo', 'funcs': ['zz']},
+        headers=_auth(token),
+    )
+
+    assert resp.status_code == HTTPStatus.BAD_REQUEST
+    criado = await session.scalar(
+        select(QuadsType.id).where(QuadsType.short == 'novo')
+    )
+    assert criado is None
 
 
 async def test_update_type_so_campos_enviados_e_devolve_funcs(
@@ -446,7 +497,7 @@ async def test_delete_type_remove_tipo_e_funcoes(client, session, token, own):
 
 
 # ---------------------------------------------------------------------------
-# PUT /types/{id}/funcs
+# PUT /types/{id} com funcs
 # ---------------------------------------------------------------------------
 
 
@@ -454,7 +505,7 @@ async def test_set_funcs_substitui_o_conjunto(client, session, token, own):
     _, type_id = own
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': ['oe', 'tf']},
         headers=_auth(token),
     )
@@ -471,7 +522,7 @@ async def test_set_funcs_dedup_preserva_ordem_e_lowercase(
     _, type_id = own
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': ['TF', 'pil', 'Tf', 'PIL', 'oe']},
         headers=_auth(token),
     )
@@ -485,7 +536,7 @@ async def test_set_funcs_lista_vazia_limpa_tudo(client, session, token, own):
     _, type_id = own
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': []},
         headers=_auth(token),
     )
@@ -566,7 +617,7 @@ async def test_set_funcs_nao_operada_400(
     _, type_id = own
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': [funcao]},
         headers=_auth(token),
     )
@@ -582,7 +633,7 @@ async def test_set_funcs_mistura_valida_e_invalida_nao_altera_nada(
     _, type_id = own
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': ['oe', 'MD']},
         headers=_auth(token),
     )
@@ -600,7 +651,7 @@ async def test_set_funcs_funcao_operada_pela_propria_org_passa(
     _, _, type_id = alien
 
     resp = await client.put(
-        f'{BASE}/types/{type_id}/funcs',
+        f'{BASE}/types/{type_id}',
         json={'funcs': ['md']},
         headers=_auth(admin_1gt_token),
     )

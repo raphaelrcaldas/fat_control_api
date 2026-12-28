@@ -108,7 +108,7 @@ async def test_set_quads_type_funcs_recusa_funcao_nao_operada(
     client, token, sem_comissario
 ):
     response = await client.put(
-        '/ops/quads/types/1/funcs',
+        '/ops/quads/types/1',
         headers=_auth(token),
         json={'funcs': ['pil', 'tf']},
     )
