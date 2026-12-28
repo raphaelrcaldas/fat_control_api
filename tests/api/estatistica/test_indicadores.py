@@ -450,3 +450,10 @@ async def test_etapa_sem_oi_nao_entra(client, session, token, refs):
     assert len(data['por_tipo_missao']) == 1
     assert data['por_tipo_missao'][0]['etapas'] == 1
     assert data['por_tipo_missao'][0]['tvoo'] == 150
+
+
+@pytest.mark.parametrize('ano', [2019, 10000])
+async def test_ano_fora_da_faixa_422(client, token, ano):
+    """Acima de 9999, `date()` estoura: era erro 500."""
+    resp = await client.get(URL, params={'ano_ref': ano}, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY

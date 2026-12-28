@@ -34,7 +34,7 @@ from fcontrol_api.security import ActiveOrg, permission_checker
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
-AnoRef = Annotated[int, Query(ge=2020)]
+AnoRef = Annotated[int, Query(ge=2020, le=9999)]
 ViewIndicadores = Depends(
     permission_checker('estatistica.indicadores', 'view')
 )
