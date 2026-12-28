@@ -293,3 +293,110 @@ async def test_nome_derivado_e_grupo(client, session, token):
     assert por_id[esf_sub.id]['nome'] == 'SUBPROG'
     assert por_id[esf_apl.id]['nome'] == 'APLIC'
     assert por_id[esf_apl.id]['grupo'] == 'APOIO'
+
+
+async def test_lancamentos_anteriores_ao_ano_viram_valor_inicial(
+    client, session, token
+):
+    """Ano importado antes de começar: o que foi lançado antes de 1º/jan
+    (data local) é o valor inicial, sem variação; a mudança depois de 31/dez
+    mantém a data real."""
+    esf = await _programa(session)
+    aloc = await _aloc(session, esf.id, alocado=200)
+    await _hist(session, aloc.id, 0, datetime(2024, 12, 20, 12, 0))
+    # 01/jan 01:00 UTC ainda é 31/dez em São Paulo.
+    await _hist(session, aloc.id, 100, datetime(2025, 1, 1, 1, 0))
+    await _hist(session, aloc.id, 150, datetime(2026, 1, 10, 12, 0))
+    await session.commit()
+
+    data = await _get(client, token)
+
+    esperado = [
+        {'data': '2025-01-01', 'alocado': 150, 'delta': 0},
+        {'data': '2026-01-10', 'alocado': 200, 'delta': 50},
+    ]
+    assert data['programas'][0]['timeline'] == esperado
+    assert data['total']['timeline'] == esperado
+
+
+async def test_mudanca_desfeita_no_mesmo_dia_nao_e_revisao(
+    client, session, token
+):
+    """Dia que termina no valor de antes não vira ponto; a âncora fica."""
+    esf = await _programa(session)
+    aloc = await _aloc(session, esf.id, alocado=100)
+    await _hist(session, aloc.id, 100, datetime(2025, 4, 2, 12, 0))
+    await _hist(session, aloc.id, 300, datetime(2025, 4, 2, 15, 0))
+    await session.commit()
+
+    data = await _get(client, token)
+
+    assert data['programas'][0]['timeline'] == [
+        {'data': '2025-01-01', 'alocado': 100, 'delta': 0},
+    ]
+
+
+async def test_criado_e_zerado_no_mesmo_dia_ancora_em_zero(
+    client, session, token
+):
+    esf = await _programa(session)
+    aloc = await _aloc(session, esf.id, alocado=0)
+    await _hist(session, aloc.id, 0, datetime(2025, 4, 2, 12, 0))
+    await _hist(session, aloc.id, 300, datetime(2025, 4, 2, 15, 0))
+    await session.commit()
+
+    data = await _get(client, token)
+
+    assert data['programas'][0]['timeline'] == [
+        {'data': '2025-01-01', 'alocado': 0, 'delta': 0},
+    ]
+
+
+async def test_total_que_comeca_do_zero_mostra_o_que_foi_criado(
+    client, session, token
+):
+    """O delta do 1º ponto do total parte da soma dos valores iniciais."""
+    esf = await _programa(session)
+    aloc = await _aloc(session, esf.id, alocado=150)
+    await _hist(session, aloc.id, 0, datetime(2025, 1, 13, 12, 0))
+    await session.commit()
+
+    data = await _get(client, token)
+
+    assert data['total']['timeline'] == [
+        {'data': '2025-01-13', 'alocado': 150, 'delta': 150},
+    ]
+
+
+async def test_mudanca_lancada_em_1o_de_janeiro_tem_variacao(
+    client, session, token
+):
+    """No próprio 1º/jan já é revisão: o ponto parte do valor anterior."""
+    esf = await _programa(session)
+    aloc = await _aloc(session, esf.id, alocado=150)
+    await _hist(session, aloc.id, 100, datetime(2025, 1, 1, 12, 0))
+    await session.commit()
+
+    data = await _get(client, token)
+
+    assert data['programas'][0]['timeline'] == [
+        {'data': '2025-01-01', 'alocado': 150, 'delta': 50},
+    ]
+
+
+async def test_zerado_antes_do_ano_e_recriado_e_so_novo(
+    client, session, token
+):
+    """Valor inicial zero não ancora: a recriação é o primeiro ponto."""
+    esf = await _programa(session)
+    aloc = await _aloc(session, esf.id, alocado=200)
+    await _hist(session, aloc.id, 0, datetime(2024, 12, 10, 12, 0))
+    await _hist(session, aloc.id, 300, datetime(2024, 12, 11, 12, 0))
+    await _hist(session, aloc.id, 0, datetime(2025, 3, 1, 12, 0))
+    await session.commit()
+
+    data = await _get(client, token)
+
+    assert data['programas'][0]['timeline'] == [
+        {'data': '2025-03-01', 'alocado': 200, 'delta': 200},
+    ]

@@ -7,16 +7,21 @@ Cada mudança de valor grava em `EsfAerAlocHist` o valor ANTERIOR — é dele qu
 o histórico reconstrói a timeline.
 """
 
+import asyncio
 from http import HTTPStatus
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.models.estatistica.esf_aer import (
     EsfAerAloc,
     EsfAerAlocHist,
     EsforcoAereo,
 )
+from fcontrol_api.routers.estatistica.esf_aer import update_esf_aer
+from fcontrol_api.schemas.estatistica.esf_aer import EsfAerUpdateRequest
+from tests.concorrencia import aguardar_lock, encerrar, pid
 
 pytestmark = pytest.mark.anyio
 
@@ -275,3 +280,79 @@ async def test_put_itens_duplicados_422(client, session, token):
         select(func.count()).select_from(EsforcoAereo)
     )
     assert catalogo == 0
+
+
+@pytest.mark.parametrize('alocado', [100, None], ids=['existente', 'nova'])
+async def test_put_simultaneo_nao_perde_passo_do_historico(session, alocado):
+    """Duas importações da mesma unidade e ano: a segunda espera a primeira
+    gravar e parte do valor dela — com a alocação já existente ou a criar."""
+    engine = session.bind.engine
+    prog = 'SIMULT'
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        esf = await _programa(setup, prog=prog)
+        if alocado is not None:
+            await _aloc(setup, esf.id, alocado=alocado)
+        await setup.commit()
+
+    def importar(sessao, horas):
+        payload = EsfAerUpdateRequest(
+            ano_ref=ANO, items=[_item(prog=prog, horas=horas)]
+        )
+        return update_esf_aer(sessao, '11gt', payload)
+
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as a,
+            AsyncSession(engine, expire_on_commit=False) as b,
+            AsyncSession(engine) as observer,
+        ):
+            pid_a, pid_b = await pid(a), await pid(b)
+            gravando, liberar = asyncio.Event(), asyncio.Event()
+            commit = a.commit
+
+            async def commit_retido():
+                gravando.set()
+                await liberar.wait()
+                await commit()
+
+            a.commit = commit_retido
+            tarefas = []
+            try:
+                tarefas.append(
+                    primeira := asyncio.create_task(importar(a, 150))
+                )
+                async with asyncio.timeout(20):
+                    await gravando.wait()
+                tarefas.append(
+                    segunda := asyncio.create_task(importar(b, 200))
+                )
+                assert await aguardar_lock(
+                    observer, segunda, pid=pid_b, bloqueador=pid_a
+                )
+                liberar.set()
+                async with asyncio.timeout(20):
+                    await asyncio.gather(primeira, segunda)
+            finally:
+                await encerrar(tarefas)
+
+        async with AsyncSession(engine) as check:
+            aloc = await check.scalar(
+                select(EsfAerAloc).where(EsfAerAloc.esfaer_id == esf.id)
+            )
+            assert aloc.alocado == 200
+            assert await _hists(check, aloc.id) == [alocado or 0, 150]
+    finally:
+        async with AsyncSession(engine) as limpeza:
+            alocs = select(EsfAerAloc.id).where(EsfAerAloc.esfaer_id == esf.id)
+            await limpeza.execute(
+                delete(EsfAerAlocHist).where(
+                    EsfAerAlocHist.esf_aer_aloc_id.in_(alocs)
+                )
+            )
+            await limpeza.execute(
+                delete(EsfAerAloc).where(EsfAerAloc.esfaer_id == esf.id)
+            )
+            await limpeza.execute(
+                delete(EsforcoAereo).where(EsforcoAereo.id == esf.id)
+            )
+            await limpeza.commit()

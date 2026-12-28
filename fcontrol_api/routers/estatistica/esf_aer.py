@@ -14,6 +14,7 @@ from fcontrol_api.models.estatistica.esf_aer import (
     EsforcoAereo,
 )
 from fcontrol_api.models.estatistica.etapa import Etapa, Missao, OIEtapa
+from fcontrol_api.models.shared.tenant import Tenant
 from fcontrol_api.schemas.estatistica.esf_aer import (
     EsfAerDiffRow,
     EsfAerHistorico,
@@ -223,37 +224,49 @@ def _timeline_points(
     hists: list[EsfAerAlocHist],
     alocado: int,
     ano_ref: int,
-) -> list[tuple[str, int]]:
+) -> tuple[list[tuple[str, int]], int]:
     """Reconstroi a timeline diaria (data ISO, valor vigente) de uma aloc.
 
-    O historico guarda o valor ANTERIOR a cada mudanca; o valor apos a
-    mudanca `h_i` e `h_{i+1}.aloc_hist` (ou `alocado` apos a ultima).
-    Mudancas no mesmo dia colapsam no ultimo valor do dia.
+    Devolve os pontos e o valor inicial. O historico guarda o valor ANTERIOR
+    a cada mudanca; o valor apos a mudanca `h_i` e `h_{i+1}.aloc_hist` (ou
+    `alocado` apos a ultima).
 
-    Base nao-nula (`h1.aloc_hist > 0`) e valor anterior a qualquer registro
-    — a criacao sempre grava 0 —, entao ancora em 1o/jan, como o fallback de
-    programa sem historico. Na data do 1o registro ela seria sobrescrita
-    pela propria mudanca, e a linha nasceria so no dia da 1a revisao.
+    Mudancas anteriores a 1o/jan (ano importado antes de comecar) viram o
+    valor inicial; as posteriores a 31/dez mantem a data real. Dia que
+    termina no mesmo valor de antes nao e revisao e sai da linha.
+
+    Valor inicial nao-nulo ancora em 1o/jan (a criacao sempre grava 0); na
+    data do 1o registro ele seria sobrescrito pela propria mudanca. Sem
+    ponto nenhum, o valor vigente tambem ancora em 1o/jan, para o programa
+    aparecer no grafico.
     """
-    if not hists:
-        return []
-
-    points: dict[str, int] = {}
     inicio_ano = f'{ano_ref}-01-01'
-    datas_locais = [
-        hist.timestamp
-        .replace(tzinfo=timezone.utc)
-        .astimezone(FUSO_LOCAL)
-        .date()
-        .isoformat()
-        for hist in hists
-    ]
-    if hists[0].aloc_hist > 0 and datas_locais[0] > inicio_ano:
-        points[inicio_ano] = hists[0].aloc_hist
-    for i, data_local in enumerate(datas_locais):
+    inicial = hists[0].aloc_hist if hists else alocado
+    dias: dict[str, int] = {}
+    for i, hist in enumerate(hists):
+        data_local = (
+            hist.timestamp
+            .replace(tzinfo=timezone.utc)
+            .astimezone(FUSO_LOCAL)
+            .date()
+            .isoformat()
+        )
         novo = hists[i + 1].aloc_hist if i + 1 < len(hists) else alocado
-        points[data_local] = novo
-    return sorted(points.items())
+        if data_local < inicio_ano:
+            inicial = novo
+        else:
+            dias[data_local] = novo
+
+    if inicial > 0:
+        dias.setdefault(inicio_ano, inicial)
+
+    points: list[tuple[str, int]] = []
+    anterior = inicial
+    for data, valor in sorted(dias.items()):
+        if valor != anterior or data == inicio_ano:
+            points.append((data, valor))
+            anterior = valor
+    return points or [(inicio_ano, alocado)], inicial
 
 
 def _to_hist_points(
@@ -327,16 +340,9 @@ async def get_esf_aer_historico(
     all_dates: set[str] = set()
 
     for aloc in alocs:
-        hists = hists_by_aloc.get(aloc.id, [])
-        points = _timeline_points(hists, aloc.alocado, ano_ref)
-        inicial = hists[0].aloc_hist if hists else aloc.alocado
-
-        # Sem historico registrado (seed/migracao ou alocacao anterior ao
-        # mecanismo de historico): ancora o valor vigente no inicio do ano.
-        # Assim o programa tem timeline nao-vazia e passa a renderizar no
-        # grafico (inclusive isolado) e a contar no Sigma do grupo.
-        if not points:
-            points = [(f'{ano_ref}-01-01', aloc.alocado)]
+        points, inicial = _timeline_points(
+            hists_by_aloc.get(aloc.id, []), aloc.alocado, ano_ref
+        )
 
         programas.append(
             HistPrograma(
@@ -363,7 +369,9 @@ async def get_esf_aer_historico(
             soma += valor
         total_points.append((data, soma))
 
-    total_inicial = total_points[0][1] if total_points else 0
+    # O delta do 1o ponto parte da soma dos iniciais: quem comeca o ano do
+    # zero mostra o total criado, nao 0.
+    total_inicial = sum(inicial for _, inicial in series)
     total = HistTotal(
         atual=sum(a.alocado for a in alocs),
         timeline=_to_hist_points(total_points, total_inicial),
@@ -415,6 +423,15 @@ async def update_esf_aer(
     sao lidas, atualizadas, criadas ou zeradas.
     """
     ano_ref = payload.ano_ref
+
+    # Trava a unidade ate o commit: uma importacao simultanea espera aqui e
+    # so entao le, senao as duas partem do mesmo valor e o historico perde um
+    # passo. A linha e a da unidade porque a alocacao nova ainda nao existe.
+    await session.execute(
+        select(Tenant.organizacao_id)
+        .where(Tenant.organizacao_id == active_org)
+        .with_for_update(key_share=True)
+    )
 
     # 1. Buscar todos os EsforcoAereo existentes
     existing_result = await session.execute(select(EsforcoAereo))
