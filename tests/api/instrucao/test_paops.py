@@ -8,10 +8,12 @@ função do subprograma**.
 import asyncio
 from datetime import date
 from http import HTTPStatus
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.models.instrucao.subprogramas import (
@@ -512,6 +514,125 @@ async def test_token_sistema_sem_org_400(client, token_sistema):
     """O PAOP é da unidade: sem org ativa a rota não tem o que listar."""
     resp = await client.get(URL, headers=_auth(token_sistema))
     assert resp.status_code == HTTPStatus.BAD_REQUEST
+
+
+# --- O banco recusando: corridas que passam pelas checagens ---------------- #
+
+
+async def test_ano_repetido_em_corrida_409(
+    client, token, paop, session, monkeypatch
+):
+    """A checagem não vê o plano de outra requisição: quem recusa é a
+    restrição do Postgres."""
+    scalar_original = session.scalar
+    cegadas = []
+
+    async def checagem_cega(stmt, *args, **kwargs):
+        if 'paops.ano =' in str(stmt):
+            cegadas.append(stmt)
+            return None
+        return await scalar_original(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(session, 'scalar', checagem_cega)
+
+    resp = await client.post(URL, headers=_auth(token), json={'ano': 2026})
+    assert resp.status_code == HTTPStatus.CONFLICT
+    assert resp.json()['message'] == 'Já existe PAOP para 2026'
+    assert cegadas
+
+
+async def test_subprograma_removido_no_meio_400(
+    client, session, token, paop, monkeypatch
+):
+    """Some entre a validação e o commit: a FK recusa."""
+    sp = await _mk_subprograma(session)
+    sp_id = sp.id
+    scalars_original = session.scalars
+    removidos = []
+
+    async def validar_e_remover(stmt, *args, **kwargs):
+        resultado = await scalars_original(stmt, *args, **kwargs)
+        if 'subprogramas.uae =' in str(stmt):
+            validos = resultado.all()
+            await session.execute(
+                delete(Subprograma).where(Subprograma.id == sp_id)
+            )
+            removidos.extend(validos)
+            return SimpleNamespace(all=lambda: validos)
+        return resultado
+
+    monkeypatch.setattr(session, 'scalars', validar_e_remover)
+
+    resp = await client.put(
+        f'{URL}{paop["id"]}/subprogramas',
+        headers=_auth(token),
+        json={'subprograma_ids': [sp_id]},
+    )
+    assert resp.status_code == HTTPStatus.BAD_REQUEST
+    assert resp.json()['message'] == 'Subprograma inexistente na organização'
+    assert removidos == [sp_id]
+
+
+@pytest.mark.parametrize('rota', ['criar', 'subprogramas'])
+async def test_outra_violacao_segue_como_erro(
+    client, session, token, paop, monkeypatch, rota
+):
+    async def outra_violacao():
+        raise IntegrityError('commit', {}, Exception('fk_qualquer'))
+
+    monkeypatch.setattr(session, 'commit', outra_violacao)
+    if rota == 'criar':
+        metodo, url, corpo = 'post', URL, {'ano': 2030}
+    else:
+        metodo, url = 'put', f'{URL}{paop["id"]}/subprogramas'
+        corpo = {'subprograma_ids': []}
+
+    with pytest.raises(IntegrityError):
+        await getattr(client, metodo)(url, headers=_auth(token), json=corpo)
+
+
+@pytest.mark.parametrize('invalido', [0, -1, 2_147_483_648])
+@pytest.mark.parametrize(
+    ('metodo', 'caminho', 'corpo'),
+    [
+        ('get', '{}', None),
+        (
+            'put',
+            '{}',
+            {
+                'data_ini': '2026-01-01',
+                'data_fim': '2026-12-31',
+                'status': 'vigente',
+            },
+        ),
+        ('delete', '{}', None),
+        ('put', '{}/subprogramas', {'subprograma_ids': []}),
+        ('put', '{}/subprogramas/1/tripulantes', {'trip_ids': []}),
+    ],
+)
+async def test_paop_id_fora_da_faixa_404(
+    client, token, metodo, caminho, corpo, invalido
+):
+    kwargs = {'headers': _auth(token)}
+    if corpo:
+        kwargs['json'] = corpo
+
+    resp = await getattr(client, metodo)(
+        URL + caminho.format(invalido), **kwargs
+    )
+    assert resp.status_code == HTTPStatus.NOT_FOUND
+    assert resp.json()['message'] == 'PAOP não encontrado'
+
+
+@pytest.mark.parametrize('invalido', [0, -1, 2_147_483_648])
+async def test_item_id_fora_da_faixa_404(client, token, paop, invalido):
+    resp = await client.put(
+        f'{URL}{paop["id"]}/subprogramas/{invalido}/tripulantes',
+        headers=_auth(token),
+        json={'trip_ids': []},
+    )
+    assert resp.status_code == HTTPStatus.NOT_FOUND
+    assert resp.json()['message'] == 'Subprograma não encontrado neste PAOP'
 
 
 # --- Gravação sobre leitura desatualizada ---------------------------------- #

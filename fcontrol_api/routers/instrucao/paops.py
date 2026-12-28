@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, distinct, select, update
 from sqlalchemy import func as sa_func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.database import get_session
@@ -31,6 +32,7 @@ from fcontrol_api.schemas.instrucao.paops import (
 from fcontrol_api.schemas.instrucao.subprogramas import SubprogramaOut
 from fcontrol_api.schemas.response import ApiResponse
 from fcontrol_api.security import ActiveOrg, permission_checker
+from fcontrol_api.utils.path_ids import INTEGER_MAX, path_id
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -41,6 +43,9 @@ ViewPaop = Depends(permission_checker('instrucao.paop', 'view'))
 CreatePaop = Depends(permission_checker('instrucao.paop', 'create'))
 UpdatePaop = Depends(permission_checker('instrucao.paop', 'update'))
 DeletePaop = Depends(permission_checker('instrucao.paop', 'delete'))
+
+PaopId = path_id('PAOP não encontrado', maximo=INTEGER_MAX)
+ItemId = path_id('Subprograma não encontrado neste PAOP', maximo=INTEGER_MAX)
 
 
 @router.get(
@@ -123,7 +128,17 @@ async def create_paop(
         status=dados.status,
     )
     session.add(paop)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # POST concorrente para o mesmo ano passa pela checagem acima.
+        await session.rollback()
+        if 'uq_paops_uae_ano' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=f'Já existe PAOP para {dados.ano}',
+        ) from exc
     await session.refresh(paop)
 
     return success_response(
@@ -145,7 +160,7 @@ async def create_paop(
     response_model=ApiResponse[PaopOut],
     dependencies=[ViewPaop],
 )
-async def get_paop(paop_id: int, session: Session, active_org: ActiveOrg):
+async def get_paop(paop_id: PaopId, session: Session, active_org: ActiveOrg):
     """Plano com seus subprogramas e os tripulantes matriculados em cada um."""
     cabecalho = (
         await session.execute(
@@ -242,7 +257,7 @@ async def get_paop(paop_id: int, session: Session, active_org: ActiveOrg):
     dependencies=[UpdatePaop],
 )
 async def update_paop(
-    paop_id: int,
+    paop_id: PaopId,
     dados: PaopUpdate,
     session: Session,
     active_org: ActiveOrg,
@@ -283,7 +298,9 @@ async def update_paop(
     response_model=ApiResponse[None],
     dependencies=[DeletePaop],
 )
-async def delete_paop(paop_id: int, session: Session, active_org: ActiveOrg):
+async def delete_paop(
+    paop_id: PaopId, session: Session, active_org: ActiveOrg
+):
     """Remove um plano que ainda nao tem tripulante matriculado."""
     # Plano antes dos itens, a mesma ordem de `set_paop_subprogramas`: a ordem
     # inversa daria deadlock.
@@ -334,7 +351,7 @@ async def delete_paop(paop_id: int, session: Session, active_org: ActiveOrg):
     dependencies=[UpdatePaop],
 )
 async def set_paop_subprogramas(
-    paop_id: int,
+    paop_id: PaopId,
     dados: PaopSubprogramasSet,
     session: Session,
     active_org: ActiveOrg,
@@ -448,7 +465,17 @@ async def set_paop_subprogramas(
             PaopSubprograma(paop_id=paop_id, subprograma_id=subprograma_id)
         )
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # O subprograma pode ser removido depois da validação acima.
+        await session.rollback()
+        if 'paop_subprogramas_subprograma_id_fkey' not in str(exc.orig):
+            raise
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Subprograma inexistente na organização',
+        ) from exc
 
     return success_response(message='Subprogramas do PAOP atualizados')
 
@@ -459,8 +486,8 @@ async def set_paop_subprogramas(
     dependencies=[UpdatePaop],
 )
 async def set_item_tripulantes(
-    paop_id: int,
-    item_id: int,
+    paop_id: PaopId,
+    item_id: ItemId,
     dados: PaopTripulantesSet,
     session: Session,
     active_org: ActiveOrg,
