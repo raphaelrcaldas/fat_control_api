@@ -127,6 +127,9 @@ async def get_esf_aer_resumo(
             EsforcoAereo.id,
             EsforcoAereo.descricao,
             EsforcoAereo.grupo,
+            EsforcoAereo.prog,
+            EsforcoAereo.sub_prog,
+            EsforcoAereo.aplicacao,
             func.coalesce(EsfAerAloc.alocado, 0).label('alocado'),
             func.coalesce(func.sum(oi_sub.c.tvoo), 0).label('voado'),
             *voado_cols,
@@ -153,6 +156,9 @@ async def get_esf_aer_resumo(
             EsforcoAereo.id,
             EsforcoAereo.descricao,
             EsforcoAereo.grupo,
+            EsforcoAereo.prog,
+            EsforcoAereo.sub_prog,
+            EsforcoAereo.aplicacao,
             EsfAerAloc.alocado,
             *[getattr(EsfAerAloc, f'm{i}') for i in range(1, 13)],
         )
@@ -185,6 +191,7 @@ async def get_esf_aer_resumo(
             EsfAerResumoItem(
                 id=row.id,
                 descricao=row.descricao,
+                nome=row.aplicacao or row.sub_prog or row.prog,
                 grupo=row.grupo,
                 alocado=alocado,
                 voado=voado,

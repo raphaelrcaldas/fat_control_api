@@ -27,6 +27,7 @@ class EsfAerItem(BaseModel):
 class EsfAerResumoItem(BaseModel):
     id: int
     descricao: str
+    nome: str
     grupo: str
     alocado: int
     voado: int

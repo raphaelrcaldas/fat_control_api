@@ -165,6 +165,29 @@ async def test_default_inclui_simulador(client, session, token):
     assert data_true == data
 
 
+async def test_nome_curto_do_programa(client, session, token):
+    """`nome` é a aplicação; sem ela o subprograma; sem os dois, o
+    programa (mesma regra do histórico)."""
+    programas = [
+        await _programa(session, prog='PEO', sub_prog='SPMAS'),
+        await _programa(
+            session, prog='PAOE', sub_prog='SPAOE', aplicacao='AOE'
+        ),
+        await _programa(session, prog='PMC-EB'),
+    ]
+    for esf in programas:
+        await _aloc(session, esf.id, alocado=100)
+    await session.commit()
+
+    data = await _get(client, token)
+
+    assert {i['descricao']: i['nome'] for i in data['items']} == {
+        'COMPREP PAOE SPAOE AOE': 'AOE',
+        'COMPREP PEO SPMAS': 'SPMAS',
+        'COMPREP PMC-EB': 'PMC-EB',
+    }
+
+
 async def test_simulador_false_exclui_sml_itens_e_totais(
     client, session, token, tipo_missao
 ):
