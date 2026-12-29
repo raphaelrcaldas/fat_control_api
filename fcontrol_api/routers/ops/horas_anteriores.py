@@ -73,7 +73,10 @@ LINHAS = (
 )
 
 
-@router.get('/{trip_id}/horas-anteriores')
+@router.get(
+    '/{trip_id}/horas-anteriores',
+    summary='Obter horas de voo anteriores de um tripulante',
+)
 async def get_horas_anteriores(
     trip_id: TripId,
     session: Session,
@@ -116,7 +119,10 @@ async def get_horas_anteriores(
     )
 
 
-@router.put('/{trip_id}/horas-anteriores')
+@router.put(
+    '/{trip_id}/horas-anteriores',
+    summary='Substituir horas de voo anteriores de um tripulante',
+)
 async def put_horas_anteriores(
     trip_id: TripId,
     payload: HorasAntIn,
@@ -304,7 +310,10 @@ async def put_horas_anteriores(
     )
 
 
-@router.delete('/{trip_id}/horas-anteriores')
+@router.delete(
+    '/{trip_id}/horas-anteriores',
+    summary='Excluir horas de voo anteriores de um tripulante',
+)
 async def delete_horas_anteriores(
     trip_id: TripId,
     session: Session,

@@ -41,7 +41,11 @@ DeleteOM = Depends(permission_checker('ops.ordem_missao', 'delete'))
 RESOURCE_ETIQUETA = 'om_etiqueta'
 
 
-@router.get('/', response_model=ApiResponse[list[EtiquetaSchema]])
+@router.get(
+    '/',
+    summary='Listar etiquetas de ordens de missão',
+    response_model=ApiResponse[list[EtiquetaSchema]],
+)
 async def list_etiquetas(session: Session, active_org: ActiveOrg):
     """Lista as etiquetas da org ativa"""
     result = await session.execute(
@@ -54,6 +58,7 @@ async def list_etiquetas(session: Session, active_org: ActiveOrg):
 
 @router.post(
     '/',
+    summary='Criar etiqueta de ordens de missão',
     response_model=ApiResponse[EtiquetaSchema],
     status_code=HTTPStatus.CREATED,
 )
@@ -96,7 +101,11 @@ async def create_etiqueta(
     )
 
 
-@router.put('/{id}', response_model=ApiResponse[EtiquetaSchema])
+@router.put(
+    '/{id}',
+    summary='Atualizar etiqueta de ordens de missão',
+    response_model=ApiResponse[EtiquetaSchema],
+)
 async def update_etiqueta(
     id: int,
     etiqueta_data: EtiquetaUpdate,
@@ -150,6 +159,7 @@ async def update_etiqueta(
 
 @router.delete(
     '/{id}',
+    summary='Excluir etiqueta de ordens de missão',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
 )

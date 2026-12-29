@@ -116,7 +116,11 @@ async def ensure_prazo_tripulante(
     )
 
 
-@router.get('/', response_model=ApiResponse[list[IndispCrewEntry]])
+@router.get(
+    '/',
+    summary='Listar indisponibilidades dos tripulantes de uma função',
+    response_model=ApiResponse[list[IndispCrewEntry]],
+)
 async def get_crew_indisp(
     session: Session,
     funcao: str,
@@ -275,6 +279,7 @@ async def get_crew_indisp(
 
 @router.post(
     '/',
+    summary='Criar indisponibilidade',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[None],
 )
@@ -386,7 +391,11 @@ async def create_indisp(
     )
 
 
-@router.get('/user/{id}', response_model=ApiResponse[list[IndispOut]])
+@router.get(
+    '/user/{id}',
+    summary='Listar indisponibilidades de um militar',
+    response_model=ApiResponse[list[IndispOut]],
+)
 async def get_indisp_user(
     id: int,
     session: Session,
@@ -430,7 +439,11 @@ async def get_indisp_user(
     return success_response(data=list(indisps))
 
 
-@router.get('/{id}', response_model=ApiResponse[IndispOut])
+@router.get(
+    '/{id}',
+    summary='Obter indisponibilidade',
+    response_model=ApiResponse[IndispOut],
+)
 async def get_indisp(
     id: int,
     session: Session,
@@ -462,7 +475,11 @@ async def get_indisp(
     return success_response(data=indisp)
 
 
-@router.get('/{id}/logs', response_model=ApiResponse[list[UserActionLogOut]])
+@router.get(
+    '/{id}/logs',
+    summary='Listar alterações de uma indisponibilidade',
+    response_model=ApiResponse[list[UserActionLogOut]],
+)
 async def get_indisp_logs(
     id: int,
     session: Session,
@@ -506,7 +523,11 @@ async def get_indisp_logs(
     return success_response(data=list(logs.all()))
 
 
-@router.delete('/{id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{id}',
+    summary='Excluir indisponibilidade',
+    response_model=ApiResponse[None],
+)
 async def delete_indisp(
     id: int,
     session: Session,
@@ -599,7 +620,11 @@ async def delete_indisp(
     return success_response(message='Indisponibilidade deletada')
 
 
-@router.put('/{id}', response_model=ApiResponse[None])
+@router.put(
+    '/{id}',
+    summary='Atualizar indisponibilidade',
+    response_model=ApiResponse[None],
+)
 async def update_indisp(
     id: int,
     indisp: BaseIndisp,

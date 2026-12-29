@@ -35,6 +35,7 @@ DeleteMis = Depends(permission_checker('cegep.missoes', 'delete'))
 
 @router.get(
     '',
+    summary='Listar etiquetas de missões do CEGEP',
     response_model=ApiResponse[list[EtiquetaSchema]],
     dependencies=[ViewMis],
 )
@@ -51,6 +52,7 @@ async def get_etiquetas(session: Session, active_org: ActiveOrg):
 
 @router.post(
     '',
+    summary='Criar ou atualizar etiqueta de missões do CEGEP',
     response_model=ApiResponse[EtiquetaSchema],
     dependencies=[CreateMis],
 )
@@ -135,6 +137,7 @@ async def create_or_update_etiqueta(
 
 @router.delete(
     '/{etiqueta_id}',
+    summary='Excluir etiqueta de missões do CEGEP',
     response_model=ApiResponse[None],
     dependencies=[DeleteMis],
 )

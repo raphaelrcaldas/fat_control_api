@@ -73,6 +73,7 @@ async def _posicoes_da_funcao(
 
 @router.get(
     '/',
+    summary='Listar horas de voo por tripulante (Pau de Sebo)',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[SeboTripOut]],
 )

@@ -82,7 +82,11 @@ def _ensure_user_in_active_org(
         )
 
 
-@router.get('/me', response_model=ApiResponse[UserProfile])
+@router.get(
+    '/me',
+    summary='Obter o próprio usuário',
+    response_model=ApiResponse[UserProfile],
+)
 async def read_users_me(
     request: Request,
     session: Session,
@@ -113,7 +117,11 @@ async def read_users_me(
     return success_response(data=profile)
 
 
-@router.post('/change-pwd', response_model=ApiResponse[None])
+@router.post(
+    '/change-pwd',
+    summary='Alterar a própria senha',
+    response_model=ApiResponse[None],
+)
 async def change_pwd(
     pwd_schema: PwdSchema,
     session: Session,
@@ -144,7 +152,11 @@ async def change_pwd(
     return success_response(message='Senha alterada com sucesso')
 
 
-@router.post('/reset-pwd', response_model=ApiResponse[None])
+@router.post(
+    '/reset-pwd',
+    summary='Redefinir senha de um usuário para a padrão',
+    response_model=ApiResponse[None],
+)
 async def reset_pwd(
     user_id: int,
     session: Session,
@@ -191,6 +203,7 @@ async def reset_pwd(
 
 @router.post(
     '/',
+    summary='Criar usuário',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[UserPublic],
 )
@@ -258,7 +271,11 @@ async def create_user(
     )
 
 
-@router.get('/', response_model=ApiPaginatedResponse[UserPublic])
+@router.get(
+    '/',
+    summary='Listar usuários',
+    response_model=ApiPaginatedResponse[UserPublic],
+)
 async def read_users(
     session: Session,
     active_org: ActiveOrgOptional,
@@ -348,7 +365,11 @@ async def read_users(
     )
 
 
-@router.post('/export', response_model=ApiResponse[list[UserExport]])
+@router.post(
+    '/export',
+    summary='Obter dados completos de vários usuários para exportação',
+    response_model=ApiResponse[list[UserExport]],
+)
 async def export_users(
     payload: UserExportRequest,
     session: Session,
@@ -405,7 +426,9 @@ async def export_users(
     )
 
 
-@router.get('/{user_id}', response_model=ApiResponse[UserFull])
+@router.get(
+    '/{user_id}', summary='Obter usuário', response_model=ApiResponse[UserFull]
+)
 async def get_user(
     user_id: int,
     request: Request,
@@ -430,7 +453,11 @@ async def get_user(
     return success_response(data=UserFull.model_validate(db_user))
 
 
-@router.put('/{user_id}', response_model=ApiResponse[UserFull])
+@router.put(
+    '/{user_id}',
+    summary='Atualizar usuário',
+    response_model=ApiResponse[UserFull],
+)
 async def update_user(
     user_id: int,
     user_patch: UserUpdate,
@@ -536,7 +563,9 @@ async def update_user(
     )
 
 
-@router.delete('/{user_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{user_id}', summary='Excluir usuário', response_model=ApiResponse[None]
+)
 async def delete_user(
     user_id: int,
     session: Session,
@@ -584,6 +613,7 @@ async def delete_user(
 
 @router.get(
     '/{user_id}/logs',
+    summary='Listar alterações de um usuário',
     response_model=ApiResponse[list[UserActionLogOut]],
     dependencies=[Depends(permission_checker('users', 'view'))],
 )
@@ -627,6 +657,7 @@ async def get_user_logs(
 
 @router.get(
     '/{user_id}/promocoes',
+    summary='Listar promoções de um usuário',
     response_model=ApiResponse[list[UserPromoPublic]],
 )
 async def list_user_promos(
@@ -661,6 +692,7 @@ async def list_user_promos(
 
 @router.post(
     '/{user_id}/promocoes',
+    summary='Registrar promoção de um usuário',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[UserPromoPublic],
 )
@@ -718,6 +750,7 @@ async def create_user_promo(
 
 @router.delete(
     '/{user_id}/promocoes/{promo_id}',
+    summary='Excluir promoção de um usuário',
     response_model=ApiResponse[None],
 )
 async def delete_user_promo(

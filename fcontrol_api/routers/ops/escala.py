@@ -49,6 +49,7 @@ ESCALA_ELIGIBLE_GROUPS = ('sobr', 'nasc', 'local', 'inter')
 
 @router.get(
     '/disponiveis',
+    summary='Listar tripulantes disponíveis para escala no período',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EscalaResponse],
 )

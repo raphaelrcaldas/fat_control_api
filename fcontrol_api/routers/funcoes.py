@@ -24,7 +24,11 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 router = APIRouter(prefix='/funcoes', tags=['Funcoes'])
 
 
-@router.get('/', response_model=ApiResponse[list[FuncaoOut]])
+@router.get(
+    '/',
+    summary='Listar funções de tripulante e posições a bordo',
+    response_model=ApiResponse[list[FuncaoOut]],
+)
 async def list_funcoes(
     session: Session,
     incluir_inativas: Annotated[bool, Query()] = False,

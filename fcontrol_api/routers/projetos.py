@@ -30,7 +30,11 @@ router = APIRouter(
 )
 
 
-@router.get('/', response_model=ApiResponse[list[ProjetoAdminOut]])
+@router.get(
+    '/',
+    summary='Listar todos os projetos de aeronave',
+    response_model=ApiResponse[list[ProjetoAdminOut]],
+)
 async def list_projetos(session: Session):
     projetos = await session.scalars(
         select(ProjetoAnv).order_by(ProjetoAnv.modelo)
@@ -62,6 +66,7 @@ async def list_projetos(session: Session):
 
 @router.post(
     '/',
+    summary='Criar projeto de aeronave',
     response_model=ApiResponse[ProjetoOut],
     status_code=HTTPStatus.CREATED,
 )
@@ -94,6 +99,7 @@ async def create_projeto(body: ProjetoCreate, session: Session):
 
 @router.put(
     '/{id_projeto}',
+    summary='Atualizar projeto de aeronave',
     response_model=ApiResponse[ProjetoOut],
 )
 async def update_projeto(
@@ -125,6 +131,7 @@ async def update_projeto(
 
 @router.delete(
     '/{id_projeto}',
+    summary='Excluir projeto de aeronave',
     response_model=ApiResponse[None],
 )
 async def delete_projeto(id_projeto: str, session: Session):

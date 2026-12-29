@@ -52,6 +52,7 @@ def calculate_status(data_inicio: date, data_fim: date | None) -> str:
 
 @router.get(
     '/valores/',
+    summary='Listar valores de diária',
     response_model=ApiResponse[list[DiariaValorPublic]],
 )
 async def list_diaria_valores(
@@ -111,6 +112,7 @@ async def list_diaria_valores(
 
 @router.get(
     '/valores/{valor_id}',
+    summary='Obter valor de diária',
     response_model=ApiResponse[DiariaValorPublic],
 )
 async def get_diaria_valor(valor_id: int, session: Session):
@@ -140,6 +142,7 @@ async def get_diaria_valor(valor_id: int, session: Session):
 
 @router.post(
     '/valores/',
+    summary='Criar valor de diária',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[DiariaValorPublic],
 )
@@ -240,6 +243,7 @@ async def create_diaria_valor(
 
 @router.put(
     '/valores/{valor_id}',
+    summary='Atualizar valor de diária',
     response_model=ApiResponse[DiariaValorPublic],
 )
 async def update_diaria_valor(
@@ -334,6 +338,7 @@ async def update_diaria_valor(
 
 @router.delete(
     '/valores/{valor_id}',
+    summary='Excluir valor de diária',
     response_model=ApiResponse[None],
 )
 async def delete_diaria_valor(
@@ -405,6 +410,7 @@ async def delete_diaria_valor(
 
 @router.get(
     '/grupos-cidade/',
+    summary='Listar grupos de cidade para diárias',
     response_model=ApiResponse[list[GrupoCidadePublic]],
 )
 async def list_grupos_cidade(session: Session):
@@ -439,6 +445,7 @@ async def list_grupos_cidade(session: Session):
 
 @router.get(
     '/grupos-pg/',
+    summary='Listar grupos de posto/graduação para diárias',
     response_model=ApiResponse[list[GrupoPgPublic]],
 )
 async def list_grupos_pg(session: Session):

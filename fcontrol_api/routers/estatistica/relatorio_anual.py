@@ -35,7 +35,10 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 router = APIRouter(prefix='/tripulantes', tags=['estatistica'])
 
 
-@router.get('/{trip_id}/relatorio-anual')
+@router.get(
+    '/{trip_id}/relatorio-anual',
+    summary='Obter relatório anual de horas de um tripulante',
+)
 async def get_relatorio_anual(
     trip_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
     session: Session,

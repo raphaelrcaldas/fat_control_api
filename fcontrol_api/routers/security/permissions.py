@@ -25,7 +25,11 @@ router = APIRouter(prefix='/permissions')
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
-@router.get('/', response_model=ApiResponse[list[PermissionDetailSchema]])
+@router.get(
+    '/',
+    summary='Listar permissões',
+    response_model=ApiResponse[list[PermissionDetailSchema]],
+)
 async def list_permissions(session: Session, resource_name: str | None = None):
     stmt = (
         select(Permissions)
@@ -53,6 +57,7 @@ async def list_permissions(session: Session, resource_name: str | None = None):
 
 @router.post(
     '/',
+    summary='Criar permissão',
     response_model=ApiResponse[PermissionDetailSchema],
     status_code=HTTPStatus.CREATED,
 )
@@ -89,6 +94,7 @@ async def create_permission(
 
 @router.put(
     '/{permission_id}',
+    summary='Atualizar permissão',
     response_model=ApiResponse[PermissionDetailSchema],
 )
 async def update_permission(
@@ -122,6 +128,7 @@ async def update_permission(
 
 @router.delete(
     '/{permission_id}',
+    summary='Excluir permissão',
     response_model=ApiResponse[PermissionDetailSchema],
 )
 async def delete_permission(

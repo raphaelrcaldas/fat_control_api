@@ -72,6 +72,7 @@ MIN_USOS_DESTAQUE = 3
 
 @router.get(
     '/pernoites/cidades',
+    summary='Buscar cidades de pernoite, as mais usadas primeiro',
     response_model=ApiResponse[list[CidadePernoiteSchema]],
     dependencies=[Depends(get_current_user)],
 )
@@ -148,6 +149,7 @@ async def buscar_cidades_pernoite(
 
 @router.post(
     '/simular',
+    summary='Simular custo de missão, sem salvar',
     response_model=ApiResponse[SimulacaoOut],
     dependencies=[Depends(get_current_user)],
 )

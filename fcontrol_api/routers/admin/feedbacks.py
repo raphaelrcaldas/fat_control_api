@@ -81,7 +81,11 @@ async def _get_feedback(session: AsyncSession, feedback_id: int) -> Feedback:
     return feedback
 
 
-@router.get('/', response_model=ApiResponse[list[FeedbackOut]])
+@router.get(
+    '/',
+    summary='Listar feedbacks de todas as unidades (administração)',
+    response_model=ApiResponse[list[FeedbackOut]],
+)
 async def list_feedbacks(
     session: Session,
     status: Annotated[FeedbackStatusEnum | None, Query()] = None,
@@ -103,7 +107,11 @@ async def list_feedbacks(
     return success_response(data=await listar_com_resumo(session, query))
 
 
-@router.get('/{feedback_id}', response_model=ApiResponse[FeedbackDetalheOut])
+@router.get(
+    '/{feedback_id}',
+    summary='Obter conversa de qualquer feedback (administração)',
+    response_model=ApiResponse[FeedbackDetalheOut],
+)
 async def get_feedback(feedback_id: int, session: Session):
     """Conversa completa de um feedback."""
     feedback = await _get_feedback(session, feedback_id)
@@ -112,6 +120,7 @@ async def get_feedback(feedback_id: int, session: Session):
 
 @router.post(
     '/{feedback_id}/mensagens',
+    summary='Responder ao autor de feedback (administração)',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[FeedbackDetalheOut],
 )
@@ -200,7 +209,11 @@ async def enviar_mensagem(
     )
 
 
-@router.delete('/{feedback_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{feedback_id}',
+    summary='Excluir feedback e sua conversa em definitivo',
+    response_model=ApiResponse[None],
+)
 async def delete_feedback(feedback_id: int, session: Session):
     """Apaga o registro de vez — a conversa vai junto (CASCADE) e os
     avisos dela também.
@@ -227,7 +240,11 @@ async def delete_feedback(feedback_id: int, session: Session):
     return success_response(message='Feedback excluído')
 
 
-@router.patch('/{feedback_id}', response_model=ApiResponse[FeedbackDetalheOut])
+@router.patch(
+    '/{feedback_id}',
+    summary='Alterar status de feedback',
+    response_model=ApiResponse[FeedbackDetalheOut],
+)
 async def update_feedback(
     feedback_id: int,
     payload: FeedbackUpdate,

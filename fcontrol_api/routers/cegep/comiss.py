@@ -176,6 +176,7 @@ def _comiss_to_dict(c: Comissionamento) -> dict:
 
 @router.get(
     '/',
+    summary='Listar comissionamentos, com valores e sem as missões',
     response_model=ApiResponse[list[ComissPublic]]
     | ApiPaginatedResponse[ComissPublic],
 )
@@ -305,6 +306,7 @@ async def get_cmtos(
 
 @router.get(
     '/summary',
+    summary='Obter resumo orçamentário dos comissionamentos do ano',
     response_model=ApiResponse[ComissSummaryResponse],
     dependencies=[ViewComiss],
 )
@@ -407,6 +409,7 @@ async def get_summary(
 
 @router.get(
     '/{comiss_id}',
+    summary='Obter comissionamento com missões e histórico',
     response_model=ApiResponse[ComissDetail],
 )
 async def get_cmto_by_id(
@@ -571,6 +574,7 @@ async def get_cmto_by_id(
 
 @router.post(
     '/',
+    summary='Criar comissionamento',
     response_model=ApiResponse[None],
     dependencies=[CreateComiss],
 )
@@ -622,6 +626,7 @@ async def create_cmto(
 
 @router.put(
     '/{comiss_id}',
+    summary='Atualizar comissionamento',
     response_model=ApiResponse[None],
     dependencies=[UpdateComiss],
 )
@@ -897,6 +902,7 @@ async def _missoes_bloqueadas(
 
 @router.delete(
     '/{comiss_id}',
+    summary='Excluir comissionamento, com prévia opcional',
     response_model=ApiResponse[ComissDeletePreview | None],
     dependencies=[DeleteComiss],
 )

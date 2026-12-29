@@ -31,7 +31,10 @@ router = APIRouter(prefix='/tripulantes', tags=['estatistica'])
 FUSO_LOCAL = ZoneInfo('America/Sao_Paulo')
 
 
-@router.get('/{trip_id}/relatorio-mensal')
+@router.get(
+    '/{trip_id}/relatorio-mensal',
+    summary='Obter relatório mensal de voo de um tripulante',
+)
 async def get_relatorio_mensal(
     trip_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
     session: Session,

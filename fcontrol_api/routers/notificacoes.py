@@ -65,7 +65,11 @@ AppClient = Annotated[str | None, Depends(get_app_client)]
 router = APIRouter(prefix='/notificacoes', tags=['Notificações'])
 
 
-@router.get('/', response_model=ApiPaginatedResponse[NotificacaoOut])
+@router.get(
+    '/',
+    summary='Listar notificações e tarefas do usuário',
+    response_model=ApiPaginatedResponse[NotificacaoOut],
+)
 async def list_notificacoes(
     session: Session,
     user: CurrentUser,
@@ -118,7 +122,11 @@ async def list_notificacoes(
     )
 
 
-@router.get('/contador', response_model=ApiResponse[NotificacaoContador])
+@router.get(
+    '/contador',
+    summary='Contar notificações e tarefas pendentes do usuário',
+    response_model=ApiResponse[NotificacaoContador],
+)
 async def contador_notificacoes(
     session: Session,
     user: CurrentUser,
@@ -161,7 +169,9 @@ async def contador_notificacoes(
 
 
 @router.patch(
-    '/{notificacao_id}/lida', response_model=ApiResponse[NotificacaoOut]
+    '/{notificacao_id}/lida',
+    summary='Marcar notificação como lida',
+    response_model=ApiResponse[NotificacaoOut],
 )
 async def marcar_lida(
     notificacao_id: int,
@@ -195,7 +205,11 @@ async def marcar_lida(
     return success_response(data=NotificacaoOut.model_validate(notif))
 
 
-@router.delete('/{notificacao_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{notificacao_id}',
+    summary='Excluir notificação do próprio usuário',
+    response_model=ApiResponse[None],
+)
 async def apagar_notificacao(
     notificacao_id: int,
     session: Session,
@@ -245,7 +259,11 @@ async def apagar_notificacao(
     return success_response(message='Notificação apagada')
 
 
-@router.post('/marcar-todas-lidas', response_model=ApiResponse[None])
+@router.post(
+    '/marcar-todas-lidas',
+    summary='Marcar todas as notificações como lidas',
+    response_model=ApiResponse[None],
+)
 async def marcar_todas_lidas(
     session: Session,
     user: CurrentUser,
@@ -271,6 +289,7 @@ async def marcar_todas_lidas(
 
 @router.post(
     '/{notificacao_id}/resolver',
+    summary='Resolver tarefa da organização ativa',
     response_model=ApiResponse[NotificacaoOut],
 )
 async def resolver_notificacao(

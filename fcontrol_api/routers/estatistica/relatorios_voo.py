@@ -82,6 +82,7 @@ NAO_ENCONTRADO = 'Relatório não encontrado'
 
 @router.post(
     '/',
+    summary='Enviar PDF de relatório de voo',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[RelatorioVooOut],
     dependencies=[CreateRelatorio],
@@ -273,6 +274,7 @@ async def enviar_relatorio(
 
 @router.get(
     '/',
+    summary='Listar relatórios de voo digitalizados do período',
     response_model=ApiResponse[RelatoriosVooPeriodoOut],
     dependencies=[ViewRelatorio],
 )
@@ -327,6 +329,7 @@ async def listar_relatorios_do_periodo(
 
 @router.get(
     '/{relatorio_id}/arquivo',
+    summary='Obter link do PDF de um relatório de voo',
     response_model=ApiResponse[RelatorioVooArquivoOut],
     dependencies=[ViewRelatorio],
 )
@@ -359,6 +362,7 @@ async def url_do_arquivo(
 
 @router.patch(
     '/{relatorio_id}',
+    summary='Atualizar observação de relatório de voo',
     response_model=ApiResponse[RelatorioVooOut],
     dependencies=[UpdateRelatorio],
 )
@@ -403,6 +407,7 @@ async def atualizar_observacao(
 
 @router.delete(
     '/{relatorio_id}',
+    summary='Excluir relatório de voo digitalizado',
     response_model=ApiResponse[None],
     dependencies=[DeleteRelatorio],
 )

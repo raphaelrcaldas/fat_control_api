@@ -155,7 +155,11 @@ async def _validate_role_scope(
     return role
 
 
-@router.get('/', response_model=ApiResponse[list[RoleDetailSchema]])
+@router.get(
+    '/',
+    summary='Listar perfis de acesso',
+    response_model=ApiResponse[list[RoleDetailSchema]],
+)
 async def list_roles(session: Session):
     stmt = (
         select(Roles)
@@ -190,7 +194,11 @@ async def list_roles(session: Session):
     )
 
 
-@router.get('/users/', response_model=ApiResponse[list[UserWithRole]])
+@router.get(
+    '/users/',
+    summary='Listar usuários e seus perfis na organização ativa',
+    response_model=ApiResponse[list[UserWithRole]],
+)
 async def list_users_roles(session: Session, scope: Scope):
     # A org ativa é sempre a lente: cada contexto mostra só os vínculos
     # daquela org. "Sistema" (NULL) mostra apenas os vínculos de sistema.
@@ -205,7 +213,11 @@ async def list_users_roles(session: Session, scope: Scope):
     return success_response(data=list(urs.all()))
 
 
-@router.get('/users/{user_id}', response_model=ApiResponse[list[RoleSchema]])
+@router.get(
+    '/users/{user_id}',
+    summary='Listar perfis de um usuário',
+    response_model=ApiResponse[list[RoleSchema]],
+)
 async def list_roles_of_user(
     user_id: int,
     session: Session,
@@ -227,7 +239,11 @@ async def list_roles_of_user(
     return success_response(data=list(roles.all()))
 
 
-@router.put('/users/{user_id}', response_model=ApiResponse[None])
+@router.put(
+    '/users/{user_id}',
+    summary='Definir todos os perfis de um usuário na organização',
+    response_model=ApiResponse[None],
+)
 async def set_user_roles(
     user_id: int, body: UserRolesUpdate, session: Session, scope: Scope
 ):
@@ -335,7 +351,11 @@ async def set_user_roles(
     return success_response(message='Perfis atualizados com sucesso')
 
 
-@router.get('/{role_id}', response_model=ApiResponse[RoleDetailSchema])
+@router.get(
+    '/{role_id}',
+    summary='Obter perfil de acesso com suas permissões',
+    response_model=ApiResponse[RoleDetailSchema],
+)
 async def get_role_detail(role_id: int, session: Session):
     stmt = (
         select(Roles)
@@ -372,7 +392,11 @@ async def get_role_detail(role_id: int, session: Session):
     )
 
 
-@router.post('/users/', response_model=ApiResponse[None])
+@router.post(
+    '/users/',
+    summary='Conceder o primeiro perfil a um usuário na organização',
+    response_model=ApiResponse[None],
+)
 async def add_user_role(
     new_role: UserRoleSchema, session: Session, scope: Scope
 ):
@@ -437,7 +461,11 @@ async def add_user_role(
     return success_response(message='Perfil cadastrado com sucesso')
 
 
-@router.put('/users/', response_model=ApiResponse[None])
+@router.put(
+    '/users/',
+    summary='Trocar o único perfil de um usuário na organização',
+    response_model=ApiResponse[None],
+)
 async def update_user_role(
     role_patch: UserRoleSchema, session: Session, scope: Scope
 ):
@@ -503,7 +531,11 @@ async def update_user_role(
     return success_response(message='Perfil atualizado com sucesso')
 
 
-@router.delete('/users/', response_model=ApiResponse[None])
+@router.delete(
+    '/users/',
+    summary='Remover um perfil de um usuário na organização',
+    response_model=ApiResponse[None],
+)
 async def delete_user_role(
     role_body: UserRoleSchema, session: Session, scope: Scope
 ):
@@ -561,6 +593,7 @@ async def delete_user_role(
 
 @router.post(
     '/',
+    summary='Criar perfil de acesso',
     response_model=ApiResponse[int],
     status_code=HTTPStatus.CREATED,
 )
@@ -600,7 +633,11 @@ async def create_role(body: RoleInput, session: Session, user: SystemAdmin):
     return success_response(data=role.id, message='Perfil criado com sucesso')
 
 
-@router.put('/{role_id}', response_model=ApiResponse[None])
+@router.put(
+    '/{role_id}',
+    summary='Atualizar perfil de acesso',
+    response_model=ApiResponse[None],
+)
 async def update_role(
     role_id: int, body: RoleUpdate, session: Session, user: SystemAdmin
 ):
@@ -665,7 +702,11 @@ async def update_role(
     return success_response(message='Perfil atualizado com sucesso')
 
 
-@router.delete('/{role_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{role_id}',
+    summary='Excluir perfil de acesso',
+    response_model=ApiResponse[None],
+)
 async def delete_role(role_id: int, session: Session, user: SystemAdmin):
     role = await _lock_editable_role(role_id, session)
 
@@ -712,6 +753,7 @@ async def delete_role(role_id: int, session: Session, user: SystemAdmin):
 
 @router.post(
     '/{role_id}/permissions/',
+    summary='Adicionar permissão a um perfil de acesso',
     response_model=ApiResponse[None],
     status_code=HTTPStatus.CREATED,
     dependencies=[Depends(require_system_admin)],
@@ -759,6 +801,7 @@ async def add_permission_to_role(
 
 @router.delete(
     '/{role_id}/permissions/{permission_id}',
+    summary='Remover permissão de um perfil de acesso',
     response_model=ApiResponse[None],
     dependencies=[Depends(require_system_admin)],
 )

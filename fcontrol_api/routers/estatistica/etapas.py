@@ -88,6 +88,7 @@ _ETAPA_UPDATE_FIELDS = frozenset({
 
 @router.get(
     '/',
+    summary='Listar etapas voadas, agrupadas por missão',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[MissaoComEtapasOut]],
     dependencies=[ViewEtapa],
@@ -279,6 +280,7 @@ async def list_etapas(
 
 @router.get(
     '/pendentes',
+    summary='Listar etapas com SAGEM ou Parte 1 pendente',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EtapasPendentesOut],
     dependencies=[ViewEtapa],
@@ -397,6 +399,7 @@ async def list_etapas_pendentes(
 
 @router.get(
     '/{id}',
+    summary='Obter etapa voada',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EtapaDetailOut],
     dependencies=[ViewEtapa],
@@ -437,6 +440,7 @@ async def get_etapa_detail(
 
 @router.post(
     '/',
+    summary='Criar etapa voada',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[EtapaPublic],
     dependencies=[CreateEtapa],
@@ -569,6 +573,7 @@ async def create_etapa(
 
 @router.patch(
     '/bulk',
+    summary='Atualizar SAGEM e Parte 1 de etapas em lote',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
     dependencies=[UpdateEtapa],
@@ -615,6 +620,7 @@ async def bulk_update_etapas(
 
 @router.put(
     '/{id}',
+    summary='Atualizar etapa voada',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EtapaPublic],
     dependencies=[UpdateEtapa],
@@ -815,6 +821,7 @@ async def update_etapa(
 
 @router.delete(
     '/{id}',
+    summary='Excluir etapa voada (e a missão, se for a última)',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EtapaDeleteOut],
     dependencies=[DeleteEtapa],

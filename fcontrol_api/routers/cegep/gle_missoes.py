@@ -55,6 +55,7 @@ DeleteGle = Depends(permission_checker('cegep.gle', 'delete'))
 
 @router.get(
     '',
+    summary='Listar missões de localidade especial (GLE)',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[MissaoGleResumo]],
     dependencies=[ViewGle],
@@ -76,6 +77,7 @@ async def listar_missoes(
 
 @router.post(
     '',
+    summary='Criar missão de localidade especial (GLE)',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[MissaoGleOut],
     dependencies=[CreateGle],
@@ -119,6 +121,7 @@ async def criar_missao(
 
 @router.get(
     '/{missao_id}',
+    summary='Obter missão de localidade especial (GLE)',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[MissaoGleOut],
     dependencies=[ViewGle],
@@ -141,6 +144,7 @@ async def obter_missao(
 
 @router.put(
     '/{missao_id}',
+    summary='Atualizar missão de localidade especial (GLE)',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[MissaoGleOut],
     dependencies=[UpdateGle],
@@ -196,6 +200,7 @@ async def atualizar_missao(
 
 @router.delete(
     '/{missao_id}',
+    summary='Excluir missão de localidade especial (GLE)',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
     dependencies=[DeleteGle],

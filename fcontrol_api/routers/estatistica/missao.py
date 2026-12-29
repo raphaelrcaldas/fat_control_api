@@ -63,6 +63,7 @@ DeleteMissaoEtp = Depends(permission_checker('estatistica.etapas', 'delete'))
 
 @router.get(
     '/{missao_id}',
+    summary='Obter missão voada',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[MissaoComEtapasDetailOut],
     dependencies=[ViewMissaoEtp],
@@ -120,6 +121,7 @@ async def get_missao(
 
 @router.post(
     '/',
+    summary='Criar missão voada, sem etapas',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[MissaoPublic],
     dependencies=[CreateMissaoEtp],
@@ -147,6 +149,7 @@ async def create_missao(
 
 @router.post(
     '/with-etapas',
+    summary='Criar missão voada com suas etapas',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[MissaoPublic],
     dependencies=[CreateMissaoEtp],
@@ -301,6 +304,7 @@ async def create_missao_with_etapas(
 
 @router.put(
     '/{missao_id}/with-etapas',
+    summary='Atualizar missão voada e suas etapas',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[MissaoComEtapasDetailOut],
     dependencies=[UpdateMissaoEtp],
@@ -644,6 +648,7 @@ async def update_missao_with_etapas(
 
 @router.put(
     '/{missao_id}',
+    summary='Atualizar missão voada, sem alterar etapas',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[MissaoPublic],
     dependencies=[UpdateMissaoEtp],
@@ -679,6 +684,7 @@ async def update_missao(
 
 @router.delete(
     '/{missao_id}/com-etapas',
+    summary='Excluir missão voada e todas as suas etapas',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
     dependencies=[DeleteMissaoEtp],
@@ -717,6 +723,7 @@ async def delete_missao_com_etapas(
 
 @router.delete(
     '/{missao_id}',
+    summary='Excluir missão voada sem etapas',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
     dependencies=[DeleteMissaoEtp],

@@ -196,6 +196,7 @@ DeleteCartao = Depends(permission_checker('aeromedica.cartoes', 'delete'))
 
 @router.post(
     '/extrair',
+    summary='Extrair dados do PDF de ata de inspeção, sem salvar',
     response_model=ApiResponse[AtaExtrairResponse],
     dependencies=[CreateCartao],
 )
@@ -249,6 +250,7 @@ async def extrair_ata(
 
 @router.post(
     '/',
+    summary='Enviar PDF de ata de inspeção de saúde',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[AtaUploadResponse],
     dependencies=[CreateCartao],
@@ -422,6 +424,7 @@ async def upload_ata(
 
 @router.get(
     '/user/{user_id}',
+    summary='Listar atas de inspeção de saúde de um militar',
     response_model=ApiResponse[list[AtaInspecaoWithUrl]],
     dependencies=[ViewCartao],
 )
@@ -465,6 +468,7 @@ async def get_atas_by_user(
 
 @router.patch(
     '/{ata_id}',
+    summary='Atualizar dados de ata de inspeção de saúde',
     response_model=ApiResponse[AtaInspecaoPublic],
     dependencies=[UpdateCartao],
 )
@@ -578,6 +582,7 @@ async def update_ata(
 
 @router.delete(
     '/{ata_id}',
+    summary='Excluir ata de inspeção de saúde e seu arquivo',
     response_model=ApiResponse[None],
     dependencies=[DeleteCartao],
 )

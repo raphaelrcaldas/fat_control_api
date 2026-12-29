@@ -50,7 +50,10 @@ UpdateTrip = Depends(permission_checker('ops.tripulantes', 'update'))
 
 
 @router.post(
-    '/', status_code=HTTPStatus.CREATED, response_model=ApiResponse[TripSchema]
+    '/',
+    summary='Criar tripulante',
+    status_code=HTTPStatus.CREATED,
+    response_model=ApiResponse[TripSchema],
 )
 async def create_trip(
     trip: TripCreate,
@@ -163,7 +166,10 @@ async def create_trip(
 
 
 @router.get(
-    '/me', status_code=HTTPStatus.OK, response_model=ApiResponse[TripWithFunc]
+    '/me',
+    summary='Obter o tripulante do próprio usuário',
+    status_code=HTTPStatus.OK,
+    response_model=ApiResponse[TripWithFunc],
 )
 async def get_my_trip(
     session: Session,
@@ -198,6 +204,7 @@ async def get_my_trip(
 
 @router.get(
     '/user-ids',
+    summary='Listar IDs de usuário de todos os tripulantes',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[int]],
     dependencies=[ViewTrip],
@@ -212,6 +219,7 @@ async def get_trip_user_ids(session: Session, active_org: ActiveOrg):
 
 @router.get(
     '/{id}',
+    summary='Obter tripulante',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[TripWithFunc],
     dependencies=[ViewTrip],
@@ -238,6 +246,7 @@ async def get_trip(
 
 @router.get(
     '/{id}/logs',
+    summary='Listar alterações de um tripulante',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[UserActionLogOut]],
     dependencies=[ViewTrip],
@@ -279,6 +288,7 @@ async def get_trip_logs(
 
 @router.get(
     '/',
+    summary='Listar tripulantes',
     status_code=HTTPStatus.OK,
     response_model=ApiPaginatedResponse[TripWithFunc],
     dependencies=[ViewTrip],
@@ -395,7 +405,10 @@ async def list_trips(
 
 
 @router.put(
-    '/{id}', status_code=HTTPStatus.OK, response_model=ApiResponse[TripSchema]
+    '/{id}',
+    summary='Atualizar tripulante (todos os campos)',
+    status_code=HTTPStatus.OK,
+    response_model=ApiResponse[TripSchema],
 )
 async def update_trip(
     id: int,
@@ -506,7 +519,10 @@ async def update_trip(
 
 
 @router.patch(
-    '/{id}', status_code=HTTPStatus.OK, response_model=ApiResponse[TripSchema]
+    '/{id}',
+    summary='Atualizar tripulante (só os campos enviados)',
+    status_code=HTTPStatus.OK,
+    response_model=ApiResponse[TripSchema],
 )
 async def patch_trip(
     id: int,

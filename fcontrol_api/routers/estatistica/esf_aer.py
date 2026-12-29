@@ -52,6 +52,7 @@ def _meses_kwargs(meses: list[int]) -> dict[str, int]:
 # fora do ESFAER (filtro e editor de Etapas, Simulador).
 @router.get(
     '/list',
+    summary='Listar itens do catálogo de esforço aéreo',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[EsfAerItem]],
 )
@@ -70,6 +71,7 @@ async def list_esf_aer_items(session: Session):
 
 @router.get(
     '/',
+    summary='Obter resumo anual do esforço aéreo',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EsfAerResumoResponse],
     dependencies=[ViewEsfAer],
@@ -286,6 +288,7 @@ def _to_hist_points(
 
 @router.get(
     '/historico',
+    summary='Obter histórico anual de alocação do esforço aéreo',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EsfAerHistorico],
     dependencies=[ViewEsfAer],
@@ -407,6 +410,7 @@ def _esf_aer_key(
 
 @router.put(
     '/',
+    summary='Atualizar esforço aéreo em lote',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[EsfAerImportResponse],
     dependencies=[UpdateEsfAer],

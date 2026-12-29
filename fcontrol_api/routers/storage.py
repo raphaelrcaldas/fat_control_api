@@ -30,6 +30,7 @@ STORAGE_UNAVAILABLE = 'Storage indisponível: não foi possível ler o serviço.
 
 @router.get(
     '/all',
+    summary='Obter estatísticas de uso do armazenamento',
     response_model=ApiResponse[AllBucketsStatsPublic],
 )
 async def all_buckets_stats():

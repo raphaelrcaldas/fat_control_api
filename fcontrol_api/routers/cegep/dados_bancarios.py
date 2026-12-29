@@ -63,6 +63,7 @@ class SyncRemuneracaoResponse(BaseModel):
 
 @router.get(
     '/',
+    summary='Listar dados bancários de militares ativos',
     response_model=ApiResponse[list[DadosBancariosWithUser]],
     dependencies=[ViewBanco],
 )
@@ -100,6 +101,7 @@ async def get_dados_bancarios(
 
 @router.get(
     '/orfaos',
+    summary='Listar dados bancários de militares inativos',
     response_model=ApiResponse[list[DadosBancariosWithUser]],
     dependencies=[ViewBanco],
 )
@@ -129,6 +131,7 @@ async def get_dados_bancarios_orfaos(
 
 @router.delete(
     '/orfaos',
+    summary='Excluir dados bancários de militares inativos',
     response_model=ApiResponse[DadosBancariosBulkDeleteResponse],
     dependencies=[DeleteBanco],
 )
@@ -172,6 +175,7 @@ async def delete_dados_bancarios_orfaos(
 
 @router.get(
     '/{dados_id}',
+    summary='Obter dados bancários pelo ID do registro',
     response_model=ApiResponse[DadosBancariosWithUser],
     dependencies=[ViewBanco],
 )
@@ -198,6 +202,7 @@ async def get_dados_bancarios_by_id(
 
 @router.get(
     '/user/{user_id}',
+    summary='Obter dados bancários de um militar',
     response_model=ApiResponse[DadosBancariosPublic],
 )
 async def get_dados_bancarios_by_user(
@@ -236,6 +241,7 @@ async def get_dados_bancarios_by_user(
 
 @router.get(
     '/user/{user_id}/remuneracao',
+    summary='Obter remuneração de um militar',
     response_model=ApiResponse[RemuneracaoMilitar],
 )
 async def get_remuneracao_by_user(
@@ -285,6 +291,7 @@ async def get_remuneracao_by_user(
 
 @router.post(
     '/sync-remuneracao',
+    summary='Consultar remuneração no Portal da Transparência',
     response_model=ApiResponse[SyncRemuneracaoResponse],
     dependencies=[ViewBanco],
 )
@@ -329,6 +336,7 @@ async def sync_remuneracao_portal(
 
 @router.post(
     '/',
+    summary='Criar dados bancários de um militar',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[DadosBancariosPublic],
     dependencies=[CreateBanco],
@@ -387,6 +395,7 @@ async def create_dados_bancarios(
 
 @router.put(
     '/{dados_id}',
+    summary='Atualizar dados bancários',
     response_model=ApiResponse[None],
     dependencies=[UpdateBanco],
 )
@@ -420,6 +429,7 @@ async def update_dados_bancarios(
 
 @router.delete(
     '/{dados_id}',
+    summary='Excluir dados bancários',
     response_model=ApiResponse[None],
     dependencies=[DeleteBanco],
 )

@@ -65,6 +65,7 @@ router = APIRouter(prefix='/feedbacks', tags=['Feedbacks'])
 
 @router.post(
     '/',
+    summary='Enviar feedback à administração',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[FeedbackOut],
 )
@@ -104,7 +105,11 @@ async def create_feedback(
     )
 
 
-@router.get('/me', response_model=ApiResponse[list[FeedbackOut]])
+@router.get(
+    '/me',
+    summary='Listar feedbacks do próprio usuário',
+    response_model=ApiResponse[list[FeedbackOut]],
+)
 async def list_meus_feedbacks(
     session: Session, user: CurrentUser, app_client: AppClient
 ):
@@ -127,7 +132,9 @@ async def list_meus_feedbacks(
 
 
 @router.get(
-    '/{feedback_id:int}', response_model=ApiResponse[FeedbackDetalheOut]
+    '/{feedback_id:int}',
+    summary='Obter conversa de feedback do próprio usuário',
+    response_model=ApiResponse[FeedbackDetalheOut],
 )
 async def get_meu_feedback(
     feedback_id: int,
@@ -156,6 +163,7 @@ async def get_meu_feedback(
 
 @router.post(
     '/{feedback_id:int}/mensagens',
+    summary='Enviar mensagem em feedback do próprio usuário',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[FeedbackEventoOut],
 )

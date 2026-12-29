@@ -28,7 +28,11 @@ router = APIRouter(prefix='/tenants')
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
-@router.get('/', response_model=ApiResponse[list[TenantOut]])
+@router.get(
+    '/',
+    summary='Listar organizações clientes da plataforma (tenants)',
+    response_model=ApiResponse[list[TenantOut]],
+)
 async def list_tenants(session: Session):
     tenants = await session.scalars(
         select(Tenant).order_by(Tenant.organizacao_id)
@@ -40,6 +44,7 @@ async def list_tenants(session: Session):
 
 @router.post(
     '/',
+    summary='Registrar organização como tenant',
     response_model=ApiResponse[TenantOut],
     status_code=HTTPStatus.CREATED,
     dependencies=[Depends(require_system_admin)],
@@ -71,6 +76,7 @@ async def create_tenant(body: TenantCreate, session: Session):
 
 @router.patch(
     '/{organizacao_id}',
+    summary='Atualizar tenant',
     response_model=ApiResponse[TenantOut],
     dependencies=[Depends(require_system_admin)],
 )
@@ -101,6 +107,7 @@ async def update_tenant(
 
 @router.delete(
     '/{organizacao_id}',
+    summary='Descadastrar tenant',
     response_model=ApiResponse[None],
     dependencies=[Depends(require_system_admin)],
 )
@@ -144,6 +151,7 @@ async def delete_tenant(organizacao_id: str, session: Session):
 
 @router.get(
     '/{organizacao_id}/projetos',
+    summary='Listar projetos de aeronave de um tenant',
     response_model=ApiResponse[list[ProjetoOut]],
     dependencies=[Depends(require_system_admin)],
 )
@@ -173,6 +181,7 @@ async def list_tenant_projetos(organizacao_id: str, session: Session):
 
 @router.post(
     '/{organizacao_id}/projetos',
+    summary='Associar projeto de aeronave a um tenant',
     response_model=ApiResponse[ProjetoOut],
     status_code=HTTPStatus.CREATED,
     dependencies=[Depends(require_system_admin)],
@@ -228,6 +237,7 @@ async def add_tenant_projeto(
 
 @router.delete(
     '/{organizacao_id}/projetos/{id_projeto}',
+    summary='Desassociar projeto de aeronave de um tenant',
     response_model=ApiResponse[None],
     dependencies=[Depends(require_system_admin)],
 )

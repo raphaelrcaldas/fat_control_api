@@ -101,6 +101,7 @@ def _janela_recalculo(
 
 @router.get(
     '/stats',
+    summary='Obter estatísticas dos soldos',
     response_model=ApiResponse[SoldoStats],
 )
 async def get_soldo_stats(
@@ -131,6 +132,7 @@ async def get_soldo_stats(
 
 @router.get(
     '/',
+    summary='Listar soldos',
     response_model=ApiResponse[list[SoldoPublic]],
 )
 async def list_soldos(
@@ -161,6 +163,7 @@ async def list_soldos(
 
 @router.get(
     '/{soldo_id}',
+    summary='Obter soldo',
     response_model=ApiResponse[SoldoPublic],
 )
 async def get_soldo(soldo_id: int, session: Session):
@@ -178,6 +181,7 @@ async def get_soldo(soldo_id: int, session: Session):
 
 @router.post(
     '/',
+    summary='Criar soldo',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[SoldoPublic],
 )
@@ -271,6 +275,7 @@ async def create_soldo(
 
 @router.put(
     '/{soldo_id}',
+    summary='Atualizar soldo',
     response_model=ApiResponse[SoldoPublic],
 )
 async def update_soldo(
@@ -357,6 +362,7 @@ async def update_soldo(
 
 @router.delete(
     '/{soldo_id}',
+    summary='Excluir soldo',
     response_model=ApiResponse[None],
 )
 async def delete_soldo(

@@ -126,6 +126,7 @@ def _nome_ascii(nome_guerra: str) -> str:
 
 @router.get(
     '/',
+    summary='Listar tripulantes com seus passaportes',
     response_model=ApiResponse[list[TripPassaporteOut]],
 )
 async def list_passaportes(
@@ -237,6 +238,7 @@ async def list_passaportes(
 
 @router.get(
     '/user/{user_id}',
+    summary='Obter passaporte de um militar',
     response_model=ApiResponse[PassaportePublic | None],
 )
 async def get_passaporte_by_user(
@@ -279,6 +281,7 @@ async def get_passaporte_by_user(
 
 @router.put(
     '/{trip_id}',
+    summary='Criar ou atualizar passaporte de um tripulante',
     response_model=ApiResponse[None],
 )
 async def upsert_passaporte(
@@ -342,6 +345,7 @@ async def upsert_passaporte(
 
 @router.post(
     '/{trip_id}/imagem/{tipo}',
+    summary='Enviar imagem de passaporte de um tripulante',
     response_model=ApiResponse[PassaportePublic],
 )
 async def upload_imagem_passaporte(
@@ -502,6 +506,7 @@ async def upload_imagem_passaporte(
 
 @router.delete(
     '/{trip_id}/imagem/{tipo}',
+    summary='Excluir imagem de passaporte de um tripulante',
     response_model=ApiResponse[PassaportePublic],
 )
 async def delete_imagem_passaporte(
@@ -572,6 +577,7 @@ async def delete_imagem_passaporte(
 
 @router.get(
     '/orfaos',
+    summary='Listar passaportes de militares inativos',
     response_model=ApiResponse[PassaportesOrfaosResumo],
     dependencies=[DeletePassaportes],
 )
@@ -621,6 +627,7 @@ async def get_passaportes_orfaos(session: Session, active_org: ActiveOrg):
 
 @router.delete(
     '/orfaos',
+    summary='Excluir passaportes de militares inativos',
     response_model=ApiResponse[PassaportesOrfaosDeleteResponse],
     dependencies=[DeletePassaportes],
 )
@@ -676,6 +683,7 @@ async def delete_passaportes_orfaos(
 
 @router.delete(
     '/{trip_id}',
+    summary='Excluir passaporte de um tripulante',
     response_model=ApiResponse[None],
 )
 async def delete_passaporte(

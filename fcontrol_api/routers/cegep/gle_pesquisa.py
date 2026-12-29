@@ -25,6 +25,7 @@ ViewEtapa = Depends(permission_checker('estatistica.etapas', 'view'))
 
 @router.get(
     '/pesquisa',
+    summary='Pesquisar missões que passaram por localidade especial',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[PesquisaLocEspOut],
     dependencies=[ViewEtapa],

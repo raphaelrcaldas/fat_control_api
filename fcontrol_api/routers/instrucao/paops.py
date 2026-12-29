@@ -50,6 +50,7 @@ ItemId = path_id('Subprograma não encontrado neste PAOP', maximo=INTEGER_MAX)
 
 @router.get(
     '/',
+    summary='Listar planos anuais de instrução (PAOP)',
     response_model=ApiResponse[list[PaopResumo]],
     dependencies=[ViewPaop],
 )
@@ -93,6 +94,7 @@ async def list_paops(session: Session, active_org: ActiveOrg):
 
 @router.post(
     '/',
+    summary='Criar plano anual de instrução (PAOP)',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[PaopResumo],
     dependencies=[CreatePaop],
@@ -157,6 +159,7 @@ async def create_paop(
 
 @router.get(
     '/{paop_id}',
+    summary='Obter PAOP com subprogramas e tripulantes matriculados',
     response_model=ApiResponse[PaopOut],
     dependencies=[ViewPaop],
 )
@@ -253,6 +256,7 @@ async def get_paop(paop_id: PaopId, session: Session, active_org: ActiveOrg):
 
 @router.put(
     '/{paop_id}',
+    summary='Atualizar período e situação do PAOP',
     response_model=ApiResponse[None],
     dependencies=[UpdatePaop],
 )
@@ -295,6 +299,7 @@ async def update_paop(
 
 @router.delete(
     '/{paop_id}',
+    summary='Excluir PAOP sem tripulantes matriculados',
     response_model=ApiResponse[None],
     dependencies=[DeletePaop],
 )
@@ -347,6 +352,7 @@ async def delete_paop(
 
 @router.put(
     '/{paop_id}/subprogramas',
+    summary='Definir subprogramas do PAOP',
     response_model=ApiResponse[None],
     dependencies=[UpdatePaop],
 )
@@ -482,6 +488,7 @@ async def set_paop_subprogramas(
 
 @router.put(
     '/{paop_id}/subprogramas/{item_id}/tripulantes',
+    summary='Definir tripulantes de um subprograma do PAOP',
     response_model=ApiResponse[None],
     dependencies=[UpdatePaop],
 )

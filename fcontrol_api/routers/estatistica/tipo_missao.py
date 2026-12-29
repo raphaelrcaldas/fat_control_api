@@ -31,6 +31,7 @@ router = APIRouter(prefix='/tipo-missao', tags=['estatistica'])
 
 @router.get(
     '/',
+    summary='Listar tipos de missão',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[TipoMissaoPublic]],
 )
@@ -41,6 +42,7 @@ async def list_tipos_missao(session: Session):
 
 @router.post(
     '/',
+    summary='Criar tipo de missão',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[TipoMissaoPublic],
     dependencies=[Depends(require_system_admin)],
@@ -71,6 +73,7 @@ async def create_tipo_missao(tipo_missao: TipoMissaoCreate, session: Session):
 
 @router.put(
     '/{id}',
+    summary='Atualizar tipo de missão',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[TipoMissaoPublic],
     dependencies=[Depends(require_system_admin)],
@@ -116,6 +119,7 @@ async def update_tipo_missao(
 
 @router.delete(
     '/{id}',
+    summary='Excluir tipo de missão',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
     dependencies=[Depends(require_system_admin)],

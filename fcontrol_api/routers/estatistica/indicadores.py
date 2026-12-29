@@ -44,6 +44,7 @@ router = APIRouter(prefix='/indicadores', tags=['estatistica'])
 
 @router.get(
     '/',
+    summary='Obter indicadores anuais das etapas voadas',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[IndicadoresResponse],
 )

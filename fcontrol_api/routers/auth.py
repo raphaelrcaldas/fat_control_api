@@ -71,7 +71,11 @@ def _redirect_uri_allowed(client_uri: str, requested_uri: str) -> bool:
     return False
 
 
-@router.post('/authorize', response_model=ApiResponse[dict])
+@router.post(
+    '/authorize',
+    summary='Autenticar usuário e emitir código de autorização',
+    response_model=ApiResponse[dict],
+)
 async def authorize(
     session: Session,
     client_id: str = Form(...),
@@ -141,7 +145,11 @@ async def authorize(
     return success_response(data={'code': auth_code})
 
 
-@router.post('/token', response_model=ApiResponse[Token])
+@router.post(
+    '/token',
+    summary='Trocar código de autorização por token',
+    response_model=ApiResponse[Token],
+)
 async def exchange_code_for_token(
     request: Request,
     session: Session,
@@ -250,7 +258,11 @@ async def exchange_code_for_token(
     )
 
 
-@router.post('/refresh_token', response_model=ApiResponse[Token])
+@router.post(
+    '/refresh_token',
+    summary='Renovar token, revalidando a organização ativa',
+    response_model=ApiResponse[Token],
+)
 async def refresh_access_token(
     request: Request,
     session: Session,
@@ -280,7 +292,11 @@ async def refresh_access_token(
     )
 
 
-@router.post('/switch-org', response_model=ApiResponse[Token])
+@router.post(
+    '/switch-org',
+    summary='Trocar a organização ativa e obter novo token',
+    response_model=ApiResponse[Token],
+)
 async def switch_org(
     body: SwitchOrg,
     request: Request,
@@ -313,7 +329,11 @@ async def switch_org(
     )
 
 
-@router.post('/dev_login', response_model=ApiResponse[DevTokenResponse])
+@router.post(
+    '/dev_login',
+    summary='Gerar token de outro usuário (só em desenvolvimento)',
+    response_model=ApiResponse[DevTokenResponse],
+)
 async def dev_login(
     user_id: int,
     session: Session,

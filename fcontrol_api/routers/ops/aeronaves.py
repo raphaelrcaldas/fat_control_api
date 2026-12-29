@@ -52,6 +52,7 @@ def _projetos_da_org(active_org: str):
 
 @router.post(
     '/',
+    summary='Criar aeronave',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[AeronavePublic],
 )
@@ -113,6 +114,7 @@ async def create_aeronave(
 
 @router.get(
     '/',
+    summary='Listar aeronaves da frota da organização',
     status_code=HTTPStatus.OK,
     response_model=ApiPaginatedResponse[AeronavePublic],
     dependencies=[Depends(get_current_user)],
@@ -172,6 +174,7 @@ async def list_aeronaves(
 
 @router.get(
     '/projetos',
+    summary='Listar projetos de aeronave operados pela organização',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[ProjetoAnvOut]],
     dependencies=[Depends(get_current_user)],
@@ -196,6 +199,7 @@ async def list_org_projetos(session: Session, active_org: ActiveOrg):
 
 @router.get(
     '/{matricula}',
+    summary='Obter aeronave pela matrícula',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[AeronavePublic],
     dependencies=[Depends(get_current_user)],
@@ -223,6 +227,7 @@ async def get_aeronave(
 
 @router.put(
     '/{matricula}',
+    summary='Atualizar aeronave',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[AeronavePublic],
 )

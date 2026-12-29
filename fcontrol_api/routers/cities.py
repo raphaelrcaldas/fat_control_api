@@ -17,7 +17,11 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 router = APIRouter(prefix='/cities', tags=['cities'])
 
 
-@router.get('/', response_model=ApiResponse[list[CidadeSchema]])
+@router.get(
+    '/',
+    summary='Buscar cidades pelo nome (até 20)',
+    response_model=ApiResponse[list[CidadeSchema]],
+)
 async def get_cities(search: str, session: Session):
     # Busca insensível a acento (unaccent): "brasilia" casa "Brasília".
     # Quem começa pelo termo vem antes: "santos" traz Santos no topo, e o

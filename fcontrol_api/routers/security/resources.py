@@ -20,7 +20,11 @@ router = APIRouter(prefix='/resources')
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
-@router.get('/', response_model=ApiResponse[list[ResourceSchema]])
+@router.get(
+    '/',
+    summary='Listar recursos de permissão',
+    response_model=ApiResponse[list[ResourceSchema]],
+)
 async def list_resources(session: Session):
     stmt = select(Resources).order_by(Resources.name)
     resources = await session.scalars(stmt)
@@ -29,6 +33,7 @@ async def list_resources(session: Session):
 
 @router.post(
     '/',
+    summary='Criar recurso de permissão',
     response_model=ApiResponse[ResourceSchema],
     status_code=HTTPStatus.CREATED,
 )
@@ -42,7 +47,11 @@ async def create_resource(resource_data: ResourceCreate, session: Session):
     return success_response(data=resource)
 
 
-@router.put('/{resource_id}', response_model=ApiResponse[ResourceSchema])
+@router.put(
+    '/{resource_id}',
+    summary='Atualizar recurso de permissão',
+    response_model=ApiResponse[ResourceSchema],
+)
 async def update_resource(
     resource_id: int, resource_data: ResourceUpdate, session: Session
 ):
@@ -66,7 +75,11 @@ async def update_resource(
     return success_response(data=resource)
 
 
-@router.delete('/{resource_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{resource_id}',
+    summary='Excluir recurso de permissão',
+    response_model=ApiResponse[None],
+)
 async def delete_resource(resource_id: int, session: Session):
     stmt = select(Resources).where(Resources.id == resource_id)
     result = await session.execute(stmt)

@@ -45,7 +45,11 @@ async def _get_funcao(cod: str, session: AsyncSession) -> Funcao:
     return funcao
 
 
-@router.get('/', response_model=ApiResponse[list[FuncaoOut]])
+@router.get(
+    '/',
+    summary='Listar catálogo de funções de tripulante (administração)',
+    response_model=ApiResponse[list[FuncaoOut]],
+)
 async def list_funcoes_catalogo(session: Session):
     """Catálogo completo, inclusive as funções inativas."""
     funcoes = (
@@ -59,7 +63,10 @@ async def list_funcoes_catalogo(session: Session):
 
 
 @router.post(
-    '/', response_model=ApiResponse[FuncaoOut], status_code=HTTPStatus.CREATED
+    '/',
+    summary='Criar função no catálogo',
+    response_model=ApiResponse[FuncaoOut],
+    status_code=HTTPStatus.CREATED,
 )
 async def create_funcao(body: FuncaoCreate, session: Session):
     cod = body.cod.lower()
@@ -88,7 +95,11 @@ async def create_funcao(body: FuncaoCreate, session: Session):
     )
 
 
-@router.put('/{cod}', response_model=ApiResponse[FuncaoOut])
+@router.put(
+    '/{cod}',
+    summary='Atualizar função do catálogo',
+    response_model=ApiResponse[FuncaoOut],
+)
 async def update_funcao(cod: str, body: FuncaoUpdate, session: Session):
     funcao = await _get_funcao(cod, session)
 
@@ -104,7 +115,11 @@ async def update_funcao(cod: str, body: FuncaoUpdate, session: Session):
     )
 
 
-@router.delete('/{cod}', response_model=ApiResponse[None])
+@router.delete(
+    '/{cod}',
+    summary='Excluir do catálogo função sem uso',
+    response_model=ApiResponse[None],
+)
 async def delete_funcao(cod: str, session: Session):
     """Remove do catálogo. Função em uso não sai — desative-a."""
     funcao = await _get_funcao(cod, session)
@@ -163,7 +178,11 @@ async def delete_funcao(cod: str, session: Session):
     return success_response(message='Função removida com sucesso')
 
 
-@router.put('/{cod}/posicoes', response_model=ApiResponse[FuncaoOut])
+@router.put(
+    '/{cod}/posicoes',
+    summary='Substituir posições a bordo de uma função',
+    response_model=ApiResponse[FuncaoOut],
+)
 async def set_funcao_posicoes(
     cod: str, body: FuncaoPosicoesSet, session: Session
 ):

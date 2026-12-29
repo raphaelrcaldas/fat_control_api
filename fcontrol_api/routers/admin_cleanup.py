@@ -26,7 +26,11 @@ router = APIRouter(
 )
 
 
-@router.get('/preview', response_model=ApiResponse[CleanupPreviewResponse])
+@router.get(
+    '/preview',
+    summary='Contar registros candidatos à limpeza, sem remover',
+    response_model=ApiResponse[CleanupPreviewResponse],
+)
 async def preview_cleanup(
     session: AsyncSession = Depends(get_session),
 ) -> ApiResponse[CleanupPreviewResponse]:
@@ -42,7 +46,11 @@ async def preview_cleanup(
     )
 
 
-@router.post('/run', response_model=ApiResponse[CleanupRunResponse])
+@router.post(
+    '/run',
+    summary='Executar limpeza de registros',
+    response_model=ApiResponse[CleanupRunResponse],
+)
 async def run_cleanup(
     session: AsyncSession = Depends(get_session),
     task_name: str | None = None,

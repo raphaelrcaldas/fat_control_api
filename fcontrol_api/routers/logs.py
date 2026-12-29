@@ -29,6 +29,7 @@ router = APIRouter(prefix='/logs', tags=['Logs'])
 
 @router.get(
     '/user-actions',
+    summary='Listar ações de usuários (auditoria)',
     response_model=ApiPaginatedResponse[UserActionLogOut],
 )
 async def listar_logs(
@@ -132,6 +133,7 @@ async def listar_logs(
 
 @router.delete(
     '/user-actions/{log_id}',
+    summary='Excluir registro de auditoria',
     response_model=ApiResponse[None],
     dependencies=[Depends(require_system_admin)],
 )

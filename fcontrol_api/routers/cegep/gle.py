@@ -61,6 +61,7 @@ DeleteGle = Depends(permission_checker('cegep.gle', 'delete'))
 
 @router.get(
     '',
+    summary='Listar localidades especiais',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[LocEspOut]],
     dependencies=[ViewGle],
@@ -115,6 +116,7 @@ async def list_localidades(
 
 @router.get(
     '/{id}',
+    summary='Obter localidade especial',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[LocEspOut],
     dependencies=[ViewGle],
@@ -140,6 +142,7 @@ async def get_localidade(
 
 @router.post(
     '',
+    summary='Criar localidade especial',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[LocEspOut],
     dependencies=[CreateGle],
@@ -169,6 +172,7 @@ async def create_localidade(
 
 @router.put(
     '/{id}',
+    summary='Atualizar localidade especial e seus ICAOs',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[LocEspOut],
     dependencies=[UpdateGle],
@@ -220,6 +224,7 @@ async def update_localidade(
 
 @router.delete(
     '/{id}',
+    summary='Excluir localidade especial e seus ICAOs',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[None],
     dependencies=[DeleteGle],

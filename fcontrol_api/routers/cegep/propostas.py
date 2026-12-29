@@ -62,6 +62,7 @@ async def _carregar(
 
 @router.get(
     '/',
+    summary='Listar propostas de comissionamento',
     response_model=ApiResponse[list[PropostaListItem]],
     dependencies=[ViewProposta],
 )
@@ -108,6 +109,7 @@ async def get_propostas(
 
 @router.get(
     '/{proposta_id}',
+    summary='Obter proposta de comissionamento com seus cenários',
     response_model=ApiResponse[PropostaOut],
     dependencies=[ViewProposta],
 )
@@ -124,6 +126,7 @@ async def get_proposta(
 
 @router.post(
     '/',
+    summary='Criar proposta de comissionamento',
     response_model=ApiResponse[PropostaOut],
     status_code=HTTPStatus.CREATED,
     dependencies=[CreateProposta],
@@ -152,6 +155,7 @@ async def create_proposta(
 
 @router.put(
     '/{proposta_id}',
+    summary='Substituir proposta de comissionamento e seus cenários',
     response_model=ApiResponse[PropostaOut],
     dependencies=[UpdateProposta],
 )
@@ -265,6 +269,7 @@ def _sincronizar_linhas(cenario: Cenario, linhas_in: list) -> None:
 
 @router.delete(
     '/{proposta_id}',
+    summary='Excluir proposta de comissionamento e seus cenários',
     response_model=ApiResponse[None],
     dependencies=[DeleteProposta],
 )

@@ -43,6 +43,7 @@ SubprogramaId = path_id('Subprograma não encontrado', maximo=INTEGER_MAX)
 
 @router.get(
     '/',
+    summary='Listar subprogramas de instrução',
     response_model=ApiResponse[list[SubprogramaOut]],
     dependencies=[ViewSubprograma],
 )
@@ -61,6 +62,7 @@ async def list_subprogramas(session: Session, active_org: ActiveOrg):
 
 @router.post(
     '/',
+    summary='Criar subprograma de instrução',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[SubprogramaOut],
     dependencies=[CreateSubprograma],
@@ -133,6 +135,7 @@ async def create_subprograma(
 
 @router.put(
     '/{subprograma_id}',
+    summary='Atualizar subprograma de instrução',
     response_model=ApiResponse[SubprogramaOut],
     dependencies=[UpdateSubprograma],
 )
@@ -211,6 +214,7 @@ async def update_subprograma(
 
 @router.delete(
     '/{subprograma_id}',
+    summary='Excluir subprograma de instrução fora de qualquer PAOP',
     response_model=ApiResponse[None],
     dependencies=[DeleteSubprograma],
 )

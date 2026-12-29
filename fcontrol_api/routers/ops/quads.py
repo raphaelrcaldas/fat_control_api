@@ -77,7 +77,10 @@ def _concorrentes(active_org: str, funcao: str) -> list:
 
 
 @router.post(
-    '/', status_code=HTTPStatus.CREATED, response_model=ApiResponse[None]
+    '/',
+    summary='Lançar quadrinhos para tripulantes, em lote',
+    status_code=HTTPStatus.CREATED,
+    response_model=ApiResponse[None],
 )
 async def create_quad(
     quads: list[QuadSchema],
@@ -199,6 +202,7 @@ async def create_quad(
 
 @router.get(
     '/trip/{trip_id}',
+    summary='Listar quadrinhos de um tripulante por tipo',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[QuadPublic]],
 )
@@ -231,6 +235,7 @@ async def quads_by_trip(
 
 @router.get(
     '/',
+    summary='Listar quadrinhos dos tripulantes de uma função',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[TripQuadEntry]],
 )
@@ -345,6 +350,7 @@ async def list_quads(
 
 @router.get(
     '/orfaos',
+    summary='Listar tripulantes inativos com quadrinhos',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[list[QuadsOrfaoEntry]],
     dependencies=[DeleteQuads],
@@ -389,6 +395,7 @@ async def list_orphan_quads(
 
 @router.delete(
     '/orfaos',
+    summary='Excluir quadrinhos de tripulantes inativos',
     response_model=ApiResponse[QuadsOrfaosDeleteResponse],
     dependencies=[DeleteQuads],
 )
@@ -486,6 +493,7 @@ async def _equalizacao(
 
 @router.get(
     '/equalizacao',
+    summary='Calcular quadrinhos excedentes em comum, sem excluir',
     response_model=ApiResponse[QuadsEqualizacao],
     dependencies=[DeleteQuads],
 )
@@ -499,6 +507,7 @@ async def get_equalizacao(
 
 @router.delete(
     '/equalizacao',
+    summary='Excluir quadrinhos excedentes em comum (equalizar)',
     response_model=ApiResponse[None],
     dependencies=[DeleteQuads],
 )
@@ -531,7 +540,9 @@ async def equalizar_quads(
     )
 
 
-@router.delete('/', response_model=ApiResponse[None])
+@router.delete(
+    '/', summary='Excluir quadrinhos em lote', response_model=ApiResponse[None]
+)
 async def delete_quads(
     body: QuadBatchDelete,
     session: Session,
@@ -602,7 +613,9 @@ async def delete_quads(
     return success_response(message=f'{len(alvos)} quadrinho(s) deletado(s)')
 
 
-@router.put('/{id}', response_model=ApiResponse[None])
+@router.put(
+    '/{id}', summary='Atualizar quadrinho', response_model=ApiResponse[None]
+)
 async def update_quad(
     id: int,
     quad: QuadUpdate,
@@ -660,7 +673,11 @@ async def update_quad(
     return success_response(message='Quadrinho atualizado')
 
 
-@router.get('/types', response_model=ApiResponse[list[QuadsGroupSchema]])
+@router.get(
+    '/types',
+    summary='Listar grupos de quadrinhos com seus tipos',
+    response_model=ApiResponse[list[QuadsGroupSchema]],
+)
 async def get_quads_type(session: Session, active_org: ActiveOrg):
     result = await session.scalars(
         select(QuadsGroup)
@@ -764,6 +781,7 @@ def _type_out(type_db: QuadsType, funcs_list: list[str]) -> QuadsTypeOut:
 
 @router.post(
     '/groups',
+    summary='Criar grupo de quadrinhos',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[QuadsGroupOut],
     dependencies=[ManageQuads],
@@ -784,6 +802,7 @@ async def create_quads_group(
 
 @router.put(
     '/groups/{group_id}',
+    summary='Atualizar grupo de quadrinhos',
     response_model=ApiResponse[QuadsGroupOut],
     dependencies=[ManageQuads],
 )
@@ -809,6 +828,7 @@ async def update_quads_group(
 
 @router.delete(
     '/groups/{group_id}',
+    summary='Excluir grupo de quadrinhos',
     response_model=ApiResponse[None],
     dependencies=[ManageQuads],
 )
@@ -837,6 +857,7 @@ async def delete_quads_group(
 
 @router.post(
     '/groups/{group_id}/types',
+    summary='Criar tipo de quadrinho',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[QuadsTypeOut],
     dependencies=[ManageQuads],
@@ -865,6 +886,7 @@ async def create_quads_type(
 
 @router.put(
     '/types/{type_id}',
+    summary='Atualizar tipo de quadrinho',
     response_model=ApiResponse[QuadsTypeOut],
     dependencies=[ManageQuads],
 )
@@ -900,6 +922,7 @@ async def update_quads_type(
 
 @router.delete(
     '/types/{type_id}',
+    summary='Excluir tipo de quadrinho',
     response_model=ApiResponse[None],
     dependencies=[ManageQuads],
 )

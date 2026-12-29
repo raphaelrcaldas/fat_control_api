@@ -40,7 +40,11 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 # operações e precisa dos titulares para montar o rodapé de assinaturas —
 # que é justamente o que sai impresso no documento. A org ativa já limita o
 # alcance. Escrever, sim, exige admin da org.
-@router.get('/cargos', response_model=ApiResponse[list[TenantCargoOut]])
+@router.get(
+    '/cargos',
+    summary='Listar titulares dos cargos da organização',
+    response_model=ApiResponse[list[TenantCargoOut]],
+)
 async def list_cargos(session: Session, active_org: ActiveOrg):
     cargos = await session.scalars(
         select(TenantCargo)
@@ -54,6 +58,7 @@ async def list_cargos(session: Session, active_org: ActiveOrg):
 
 @router.put(
     '/cargos/{cargo}',
+    summary='Definir titular de um cargo da organização',
     response_model=ApiResponse[TenantCargoOut],
     dependencies=[Depends(require_admin)],
 )
@@ -118,6 +123,7 @@ async def set_cargo(
 
 @router.delete(
     '/cargos/{cargo}',
+    summary='Remover titular de um cargo da organização',
     response_model=ApiResponse[None],
     dependencies=[Depends(require_admin)],
 )
@@ -166,7 +172,11 @@ def _funcao_org_out(vinculo: FuncaoUae) -> FuncaoOrgOut:
     )
 
 
-@router.get('/funcoes', response_model=ApiResponse[list[FuncaoOrgOut]])
+@router.get(
+    '/funcoes',
+    summary='Listar funções de tripulante operadas pela organização',
+    response_model=ApiResponse[list[FuncaoOrgOut]],
+)
 async def list_funcoes_org(session: Session, active_org: ActiveOrg):
     """Funções que a org ativa opera, já com rótulo e ordem efetivos."""
     vinculos = await session.scalars(
@@ -184,6 +194,7 @@ async def list_funcoes_org(session: Session, active_org: ActiveOrg):
 
 @router.put(
     '/funcoes',
+    summary='Substituir funções operadas pela organização',
     response_model=ApiResponse[list[FuncaoOrgOut]],
     dependencies=[Depends(require_admin)],
 )

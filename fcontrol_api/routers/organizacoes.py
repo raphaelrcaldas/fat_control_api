@@ -25,7 +25,11 @@ router = APIRouter(prefix='/organizacoes')
 Session = Annotated[AsyncSession, Depends(get_session)]
 
 
-@router.get('/', response_model=ApiResponse[list[OrganizacaoOut]])
+@router.get(
+    '/',
+    summary='Listar organizações do diretório',
+    response_model=ApiResponse[list[OrganizacaoOut]],
+)
 async def list_organizacoes(session: Session):
     orgs = await session.scalars(
         select(Organizacao).order_by(Organizacao.sigla)
@@ -35,7 +39,11 @@ async def list_organizacoes(session: Session):
     )
 
 
-@router.get('/{sigla}', response_model=ApiResponse[OrganizacaoOut])
+@router.get(
+    '/{sigla}',
+    summary='Obter organização pela sigla',
+    response_model=ApiResponse[OrganizacaoOut],
+)
 async def get_organizacao(sigla: str, session: Session):
     org = await session.get(Organizacao, sigla)
     if not org:
@@ -48,6 +56,7 @@ async def get_organizacao(sigla: str, session: Session):
 
 @router.post(
     '/',
+    summary='Criar organização no diretório',
     response_model=ApiResponse[OrganizacaoOut],
     status_code=HTTPStatus.CREATED,
     dependencies=[Depends(require_system_admin)],
@@ -78,6 +87,7 @@ async def create_organizacao(body: OrganizacaoCreate, session: Session):
 
 @router.put(
     '/{sigla}',
+    summary='Atualizar organização do diretório',
     response_model=ApiResponse[OrganizacaoOut],
     dependencies=[Depends(require_system_admin)],
 )
@@ -123,6 +133,7 @@ async def update_organizacao(
 
 @router.delete(
     '/{sigla}',
+    summary='Excluir organização do diretório',
     response_model=ApiResponse[None],
     dependencies=[Depends(require_system_admin)],
 )

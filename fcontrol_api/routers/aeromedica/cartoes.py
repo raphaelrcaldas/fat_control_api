@@ -71,6 +71,7 @@ DeleteCartao = Depends(permission_checker('aeromedica.cartoes', 'delete'))
 
 @router.get(
     '/',
+    summary='Listar militares com seus cartões de saúde',
     response_model=ApiResponse[list[UserCartaoSaude]],
     dependencies=[ViewCartao],
 )
@@ -183,6 +184,7 @@ async def get_cartoes_saude(
 
 @router.get(
     '/orfaos',
+    summary='Listar cartões de saúde e atas de militares inativos',
     response_model=ApiResponse[OrfaosAeromedicaResumo],
     dependencies=[DeleteCartao],
 )
@@ -266,6 +268,7 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
 
 @router.delete(
     '/orfaos',
+    summary='Excluir cartões de saúde e atas de militares inativos',
     response_model=ApiResponse[OrfaosAeromedicaDeleteResponse],
     dependencies=[DeleteCartao],
 )
@@ -337,6 +340,7 @@ async def delete_orfaos_aeromedica(
 
 @router.get(
     '/{cartao_id}',
+    summary='Obter cartão de saúde pelo ID do cartão',
     response_model=ApiResponse[CartaoSaudeWithUser],
     dependencies=[ViewCartao],
 )
@@ -360,6 +364,7 @@ async def get_cartao_saude_by_id(
 
 @router.get(
     '/user/{user_id}',
+    summary='Obter cartão de saúde de um militar',
     response_model=ApiResponse[CartaoSaudePublic | None],
 )
 async def get_cartao_saude_by_user(
@@ -396,6 +401,7 @@ async def get_cartao_saude_by_user(
 
 @router.get(
     '/user/{user_id}/historico',
+    summary='Listar alterações do cartão de saúde e atas de um militar',
     response_model=ApiResponse[list[UserActionLogOut]],
     dependencies=[ViewCartao],
 )
@@ -445,6 +451,7 @@ async def get_historico_cartao_saude(
 
 @router.post(
     '/',
+    summary='Criar cartão de saúde',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[CartaoSaudePublic],
     dependencies=[CreateCartao],
@@ -520,6 +527,7 @@ async def create_cartao_saude(
 
 @router.put(
     '/{cartao_id}',
+    summary='Atualizar cartão de saúde',
     response_model=ApiResponse[None],
     dependencies=[UpdateCartao],
 )
@@ -581,6 +589,7 @@ async def update_cartao_saude(
 
 @router.delete(
     '/{cartao_id}',
+    summary='Excluir cartão de saúde',
     response_model=ApiResponse[None],
     dependencies=[DeleteCartao],
 )

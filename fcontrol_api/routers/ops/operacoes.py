@@ -165,6 +165,7 @@ def _pessoal_out(p: OperacaoPessoal) -> OperacaoPessoalOut:
 # --------------------------------------------------------------------------- #
 @router.get(
     '/',
+    summary='Listar operações',
     response_model=ApiResponse[OperacaoListResponse],
     dependencies=[ViewOper],
 )
@@ -243,6 +244,7 @@ async def list_operacoes(
 # --------------------------------------------------------------------------- #
 @router.post(
     '/',
+    summary='Criar operação',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[OperacaoListItem],
 )
@@ -306,6 +308,7 @@ async def create_operacao(
 # --------------------------------------------------------------------------- #
 @router.get(
     '/{op_id}',
+    summary='Obter operação',
     response_model=ApiResponse[OperacaoDetail],
     dependencies=[ViewOper],
 )
@@ -486,7 +489,9 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
 # --------------------------------------------------------------------------- #
 # Editar / excluir
 # --------------------------------------------------------------------------- #
-@router.put('/{op_id}', response_model=ApiResponse[None])
+@router.put(
+    '/{op_id}', summary='Atualizar operação', response_model=ApiResponse[None]
+)
 async def update_operacao(
     op_id: int,
     payload: OperacaoUpdate,
@@ -552,7 +557,11 @@ async def update_operacao(
     return success_response(message='Operação atualizada')
 
 
-@router.delete('/{op_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{op_id}',
+    summary='Excluir operação, mantendo as etapas',
+    response_model=ApiResponse[None],
+)
 async def delete_operacao(
     op_id: int,
     session: Session,
@@ -579,6 +588,7 @@ async def delete_operacao(
 # --------------------------------------------------------------------------- #
 @router.get(
     '/{op_id}/etapas',
+    summary='Listar etapas associadas a uma operação',
     response_model=ApiResponse[list[OperacaoEtapaRow]],
     dependencies=[ViewOper],
 )
@@ -629,6 +639,7 @@ async def list_etapas(op_id: int, session: Session, active_org: ActiveOrg):
 
 @router.get(
     '/{op_id}/candidatas',
+    summary='Listar etapas do período ainda fora da operação',
     response_model=ApiResponse[list[EtapaCandidata]],
     dependencies=[ViewOper],
 )
@@ -670,7 +681,11 @@ async def list_candidatas(op_id: int, session: Session, active_org: ActiveOrg):
     return success_response(data=cands)
 
 
-@router.post('/{op_id}/etapas', response_model=ApiResponse[AssociarResult])
+@router.post(
+    '/{op_id}/etapas',
+    summary='Associar etapas a uma operação',
+    response_model=ApiResponse[AssociarResult],
+)
 async def associar_etapas(
     op_id: int,
     payload: AssociarEtapas,
@@ -749,7 +764,11 @@ async def associar_etapas(
     )
 
 
-@router.delete('/{op_id}/etapas/{etapa_id}', response_model=ApiResponse[None])
+@router.delete(
+    '/{op_id}/etapas/{etapa_id}',
+    summary='Desassociar etapa de uma operação',
+    response_model=ApiResponse[None],
+)
 async def desassociar_etapa(
     op_id: int,
     etapa_id: int,
@@ -786,6 +805,7 @@ async def desassociar_etapa(
 # --------------------------------------------------------------------------- #
 @router.get(
     '/{op_id}/pessoal',
+    summary='Listar militares de uma operação e seus períodos',
     response_model=ApiResponse[list[OperacaoPessoalOut]],
     dependencies=[ViewOper],
 )
@@ -816,6 +836,7 @@ def _erro_pessoal(exc: IntegrityError) -> HTTPException:
 
 @router.post(
     '/{op_id}/pessoal',
+    summary='Adicionar período de um militar a uma operação',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[OperacaoPessoalOut],
 )
@@ -873,7 +894,11 @@ async def add_pessoal(
     )
 
 
-@router.put('/{op_id}/pessoal/{pessoal_id}', response_model=ApiResponse[None])
+@router.put(
+    '/{op_id}/pessoal/{pessoal_id}',
+    summary='Atualizar período de um militar em uma operação',
+    response_model=ApiResponse[None],
+)
 async def update_pessoal(
     op_id: int,
     pessoal_id: int,
@@ -934,7 +959,9 @@ async def update_pessoal(
 
 
 @router.delete(
-    '/{op_id}/pessoal/{pessoal_id}', response_model=ApiResponse[None]
+    '/{op_id}/pessoal/{pessoal_id}',
+    summary='Remover período de um militar de uma operação',
+    response_model=ApiResponse[None],
 )
 async def remove_pessoal(
     op_id: int,

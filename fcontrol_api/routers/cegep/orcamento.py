@@ -51,6 +51,7 @@ def _orcamento_to_dict(orc: OrcamentoAnual) -> dict:
 
 @router.get(
     '/',
+    summary='Obter orçamento anual do CEGEP',
     response_model=ApiResponse[OrcamentoAnualOut | None],
     dependencies=[ViewOrc],
 )
@@ -71,6 +72,7 @@ async def get_orcamento(
 
 @router.post(
     '/',
+    summary='Criar orçamento anual do CEGEP',
     response_model=ApiResponse[OrcamentoAnualOut],
     status_code=HTTPStatus.CREATED,
     dependencies=[CreateOrc],
@@ -121,6 +123,7 @@ async def create_orcamento(
 
 @router.put(
     '/{orc_id}',
+    summary='Atualizar orçamento anual do CEGEP',
     response_model=ApiResponse[OrcamentoAnualOut],
     dependencies=[UpdateOrc],
 )
@@ -189,6 +192,7 @@ async def update_orcamento(
 
 @router.get(
     '/{orc_id}/logs',
+    summary='Listar alterações do orçamento anual do CEGEP',
     response_model=ApiResponse[list[OrcamentoLogOut]],
     dependencies=[ViewOrc],
 )

@@ -34,6 +34,7 @@ router = APIRouter(prefix='/financeiro', tags=['CEGEP'])
 
 @router.get(
     '/pgts',
+    summary='Listar pagamentos de missões por militar',
     response_model=ApiPaginatedResponse[PagamentoItem],
 )
 async def get_pgto(

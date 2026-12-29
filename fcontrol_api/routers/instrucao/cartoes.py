@@ -41,6 +41,7 @@ DeleteCartao = Depends(permission_checker('instrucao.cartoes', 'delete'))
 
 @router.get(
     '/',
+    summary='Listar pilotos com cartões de instrução (idiomas e CVI)',
     response_model=ApiResponse[list[TripCartoesOut]],
     dependencies=[ViewCartao],
 )
@@ -122,6 +123,7 @@ async def list_cartoes(
 
 @router.get(
     '/orfaos',
+    summary='Listar cartões de instrução de militares inativos',
     response_model=ApiResponse[CartoesOrfaosResumo],
     dependencies=[ViewCartao],
 )
@@ -160,6 +162,7 @@ async def get_cartoes_orfaos(session: Session, active_org: ActiveOrg):
 
 @router.delete(
     '/orfaos',
+    summary='Excluir cartões de instrução de militares inativos',
     response_model=ApiResponse[CartoesOrfaosDeleteResponse],
     dependencies=[DeleteCartao],
 )
@@ -194,6 +197,7 @@ async def delete_cartoes_orfaos(
 
 @router.put(
     '/{trip_id}',
+    summary='Criar ou atualizar cartão de instrução de um tripulante',
     response_model=ApiResponse[None],
 )
 async def upsert_cartao(
@@ -258,6 +262,7 @@ async def upsert_cartao(
 
 @router.delete(
     '/{trip_id}',
+    summary='Excluir cartão de instrução de um tripulante',
     response_model=ApiResponse[None],
     dependencies=[DeleteCartao],
 )

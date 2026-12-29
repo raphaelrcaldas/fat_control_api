@@ -77,6 +77,7 @@ DeleteMis = Depends(permission_checker('cegep.missoes', 'delete'))
 
 @router.get(
     '/',
+    summary='Listar missões do CEGEP',
     response_model=ApiPaginatedResponse[FragMisSchema],
     dependencies=[ViewMis],
 )
@@ -291,6 +292,7 @@ async def get_fragmentos(
 
 @router.get(
     '/{id}',
+    summary='Obter missão do CEGEP com histórico',
     response_model=ApiResponse[MissaoDetail],
     dependencies=[ViewMis],
 )
@@ -375,6 +377,7 @@ async def get_missao(id: int, session: Session, active_org: ActiveOrg):
 
 @router.post(
     '/',
+    summary='Criar ou atualizar missão do CEGEP',
     response_model=ApiResponse[None],
     dependencies=[CreateMis],
 )
@@ -533,6 +536,7 @@ async def create_or_update_missao(
 
 @router.delete(
     '/{id}',
+    summary='Excluir missão do CEGEP',
     response_model=ApiResponse[None],
     dependencies=[DeleteMis],
 )

@@ -16,7 +16,11 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 router = APIRouter(prefix='/postos', tags=['postos'])
 
 
-@router.get('/', response_model=ApiResponse[list[PostoGradSchema]])
+@router.get(
+    '/',
+    summary='Listar postos e graduações',
+    response_model=ApiResponse[list[PostoGradSchema]],
+)
 async def get_postos(session: Session):
     pgs = await session.scalars(select(PostoGrad))
 

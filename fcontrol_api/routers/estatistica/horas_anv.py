@@ -33,6 +33,7 @@ router = APIRouter(prefix='/horas-anv', tags=['estatistica'])
 
 @router.get(
     '/',
+    summary='Obter horas e pousos por aeronave e mês no ano',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[AnvHorasResponse],
     # Mesmo recurso que o menu do client usa para a tela.

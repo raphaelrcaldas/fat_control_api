@@ -42,6 +42,7 @@ DeleteCrm = Depends(permission_checker('seg_voo.crm', 'delete'))
 
 @router.get(
     '/',
+    summary='Listar tripulantes com seus certificados CRM',
     response_model=ApiResponse[list[TripCrmOut]],
     dependencies=[ViewCrm],
 )
@@ -122,7 +123,11 @@ async def list_crm(
     return success_response(data=items)
 
 
-@router.get('/user/{user_id}', response_model=ApiResponse[CrmPublic | None])
+@router.get(
+    '/user/{user_id}',
+    summary='Obter certificado CRM de um militar',
+    response_model=ApiResponse[CrmPublic | None],
+)
 async def get_crm_by_user(
     user_id: int,
     session: Session,
@@ -149,6 +154,7 @@ async def get_crm_by_user(
 
 @router.get(
     '/orfaos',
+    summary='Listar certificados CRM de militares inativos',
     response_model=ApiResponse[CrmOrfaosResumo],
     dependencies=[ViewCrm],
 )
@@ -187,6 +193,7 @@ async def get_crm_orfaos(session: Session, active_org: ActiveOrg):
 
 @router.delete(
     '/orfaos',
+    summary='Excluir certificados CRM de militares inativos',
     response_model=ApiResponse[CrmOrfaosDeleteResponse],
     dependencies=[DeleteCrm],
 )
@@ -223,6 +230,7 @@ async def delete_crm_orfaos(
 
 @router.put(
     '/{trip_id}',
+    summary='Criar ou atualizar certificado CRM de um tripulante',
     response_model=ApiResponse[None],
 )
 async def upsert_crm(
@@ -283,6 +291,7 @@ async def upsert_crm(
 
 @router.delete(
     '/{trip_id}',
+    summary='Excluir certificado CRM de um tripulante',
     response_model=ApiResponse[None],
     dependencies=[DeleteCrm],
 )
