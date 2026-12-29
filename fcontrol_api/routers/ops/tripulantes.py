@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from http import HTTPStatus
 from typing import Annotated
@@ -297,6 +298,8 @@ async def list_trips(
     """Lista tripulantes da organização ativa, paginados.
 
     `include_inactive=true` devolve ativos e inativos e ignora `active`.
+    `search` casa por trecho do trigrama, nome de guerra, nome completo ou
+    número da identidade (este aceita ponto, hífen e espaço).
     """
     # Query base para filtrar IDs
     filter_query = (
@@ -315,10 +318,10 @@ async def list_trips(
             User.active, Tripulante.active == active
         )
 
-    # Filtro de busca por nome/trigrama
+    # Filtro de busca por nome/trigrama/identidade
     if search:
         search_term = search.lower()
-        filter_query = filter_query.where(
+        criterio = (
             sql_func.unaccent(Tripulante.trig).ilike(
                 sql_func.unaccent(f'%{search_term}%')
             )
@@ -329,6 +332,12 @@ async def list_trips(
                 sql_func.unaccent(f'%{search_term}%')
             )
         )
+        # Só quando sobra apenas dígito: termo de texto ou pontuação viraria
+        # '%%' e casaria com todo mundo
+        digitos = re.sub(r'[\s.-]', '', search)
+        if digitos.isdigit():
+            criterio |= User.id_fab.contains(digitos)
+        filter_query = filter_query.where(criterio)
 
     # Filtro por posto/graduação
     if p_g:

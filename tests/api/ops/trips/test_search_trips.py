@@ -196,3 +196,59 @@ async def test_vinculo_ativo_de_usuario_inativo_segue_os_inativos(
     )
     assert response.status_code == HTTPStatus.OK
     assert [item['id'] for item in response.json()['data']] == ativos
+
+
+async def definir_identidades(session, trips, valores):
+    for trip, valor in zip(trips, valores, strict=True):
+        user = await session.get(User, trip.user_id)
+        user.id_fab = valor
+    await session.commit()
+
+
+@pytest.mark.parametrize(
+    'termo', ['482915', '8291', '482.915', ' 482-915 ', '48 29']
+)
+async def test_search_matches_identity(
+    client, session, token, matching_trips, termo
+):
+    # O último é de outra organização e a identidade dele também casa
+    await definir_identidades(
+        session,
+        matching_trips,
+        ['482915', None, '111111', '222222', '333333', '482916'],
+    )
+    response = await client.get(
+        '/ops/trips/',
+        params={'search': termo, 'include_inactive': True},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert response.status_code == HTTPStatus.OK
+    body = response.json()
+    assert [item['id'] for item in body['data']] == [matching_trips[0].id]
+    assert body['data'][0]['user']['id_fab'] == '482915'
+
+
+@pytest.mark.parametrize('termo', ['zzz', '.-', '. -', 'zz1', '999999'])
+async def test_search_without_identity_digits_does_not_match_everyone(
+    client, token, matching_trips, termo
+):
+    response = await client.get(
+        '/ops/trips/',
+        params={'search': termo, 'include_inactive': True},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['data'] == []
+
+
+async def test_search_keeps_members_without_identity(
+    client, session, token, matching_trips
+):
+    await definir_identidades(session, matching_trips, [None] * 6)
+    response = await client.get(
+        '/ops/trips/',
+        params={'search': 'aguia', 'include_inactive': True},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()['total'] == 5
