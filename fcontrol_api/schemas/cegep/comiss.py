@@ -57,6 +57,20 @@ class ComissReadSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ComissAberto(BaseModel):
+    """Comissionamento aberto de um militar, visto da organização ativa."""
+
+    id: int | None = Field(
+        description='Nulo quando o comissionamento é de outra organização'
+    )
+    data_ab: date | None = Field(
+        description=(
+            'Data de abertura (AAAA-MM-DD); nula quando o comissionamento é '
+            'de outra organização'
+        )
+    )
+
+
 class ComissSchema(ComissReadSchema):
     """Contrato de escrita; registros legados usam ComissReadSchema."""
 

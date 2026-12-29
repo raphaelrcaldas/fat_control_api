@@ -16,6 +16,7 @@ from fcontrol_api.models.cegep.orcamento import OrcamentoAnual
 from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.cegep.comiss import (
+    ComissAberto,
     ComissAbertura,
     ComissDeletePreview,
     ComissDetail,
@@ -49,6 +50,7 @@ from fcontrol_api.services.comis import (
     ROTULOS_CAMPOS_COMISS,
     bloquear_comissionamentos,
     bloquear_militar_comiss,
+    buscar_comiss_aberto,
     filtro_missoes_periodo,
     ler_cache_comiss,
     localizar_comiss_por_missao,
@@ -429,6 +431,48 @@ async def get_summary(
     )
 
     return success_response(data=data)
+
+
+@router.get(
+    '/aberto',
+    summary='Consultar o comissionamento aberto de um militar',
+    response_model=ApiResponse[ComissAberto | None],
+    dependencies=[CreateComiss],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': 'Sem organização ativa',
+        },
+    },
+)
+async def get_comiss_aberto(
+    session: Session,
+    active_org: ActiveOrg,
+    user_id: Annotated[
+        int, Query(ge=1, le=2_147_483_647, description='Militar a consultar')
+    ],
+):
+    """Informa se o militar já tem comissionamento aberto, para o cadastro.
+
+    Exige a permissão `cegep.comiss.create` na organização ativa. Considera
+    todas as organizações, como a criação: `data` é `null` se o militar está
+    livre (ou não existe). Se o aberto é de outra organização, `id` e
+    `data_ab` vêm nulos; havendo mais de um, o da organização ativa tem
+    preferência. Só consulta: a criação confere de novo.
+    """
+    aberto = await buscar_comiss_aberto(
+        user_id, session, preferir_org=active_org
+    )
+    if aberto is None:
+        return success_response(data=None)
+
+    da_org = aberto.uae == active_org
+    return success_response(
+        data=ComissAberto(
+            id=aberto.id if da_org else None,
+            data_ab=aberto.data_ab if da_org else None,
+        )
+    )
 
 
 @router.get(

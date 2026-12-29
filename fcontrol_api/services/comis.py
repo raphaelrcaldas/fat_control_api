@@ -191,18 +191,40 @@ async def bloquear_militar_comiss(user_id: int, session: AsyncSession) -> None:
         )
 
 
+async def buscar_comiss_aberto(
+    user_id: int,
+    session: AsyncSession,
+    *,
+    ignorar_id: int | None = None,
+    preferir_org: str | None = None,
+):
+    """`(id, data_ab, uae)` de um comissionamento aberto do militar, ou None.
+
+    Regra única de "tem aberto": vale para todas as organizações.
+    `preferir_org` só decide qual volta quando há mais de um (dado legado).
+    """
+    query = select(
+        Comissionamento.id, Comissionamento.data_ab, Comissionamento.uae
+    ).where(
+        Comissionamento.user_id == user_id,
+        Comissionamento.status == 'aberto',
+    )
+    if ignorar_id is not None:
+        query = query.where(Comissionamento.id != ignorar_id)
+    if preferir_org is not None:
+        query = query.order_by(
+            (Comissionamento.uae == preferir_org).desc(),
+            Comissionamento.data_ab.desc(),
+        )
+    return (await session.execute(query.limit(1))).first()
+
+
 async def verificar_comiss_aberto(
     user_id: int,
     session: AsyncSession,
     comiss_id: int | None = None,
 ) -> None:
-    query = select(Comissionamento.id).where(
-        Comissionamento.user_id == user_id,
-        Comissionamento.status == 'aberto',
-    )
-    if comiss_id is not None:
-        query = query.where(Comissionamento.id != comiss_id)
-    if await session.scalar(query):
+    if await buscar_comiss_aberto(user_id, session, ignorar_id=comiss_id):
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Já existe um comissionamento aberto para este usuário.',
