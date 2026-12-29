@@ -630,7 +630,7 @@ async def test_etapas_da_pessoa_todas_as_organizacoes_uma_linha_por_etapa(
     assert linha.is_simulador is True
     assert linha.projeto == 'S8'
     assert linha.proj_is_sim is True
-    assert (linha.diurno, linha.noturno, linha.nvg) == (60, 30, 30)
+    assert (linha.diurno, linha.noturno, linha.nvg) == (60, 60, 30)
     assert por_id[outra].projeto == 'C1'
     assert (por_id[outra].diurno, por_id[outra].nvg) == (0, 0)
     assert 'func' not in rows[0]._fields

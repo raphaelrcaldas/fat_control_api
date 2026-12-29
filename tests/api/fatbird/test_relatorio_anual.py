@@ -257,7 +257,7 @@ async def test_multiplas_ois_e_funcoes_nao_multiplicam_total(
     assert real['total'] == {
         'tvoo': 120,
         'diurno': 60,
-        'noturno': 30,
+        'noturno': 60,
         'nvg': 30,
         'sem_regime': 0,
         'pousos': 2,
@@ -269,13 +269,13 @@ async def test_multiplas_ois_e_funcoes_nao_multiplicam_total(
         'ml': 120,
     }
     for row in real['por_funcao'] + real['por_aeronave_funcao']:
-        assert row['noturno'] == 30
+        assert row['noturno'] == 60
         assert row['nvg'] == 30
         assert row['sem_regime'] == 0
 
 
 @pytest.mark.parametrize('sim', [False, True])
-async def test_nvg_nao_compoe_noturno_nem_tempo_sem_regime(
+async def test_nvg_compoe_noturno_e_nao_o_tempo_sem_regime(
     client, session, trip_user, trip_token, refs, sim
 ):
     _, trip = trip_user
@@ -293,12 +293,12 @@ async def test_nvg_nao_compoe_noturno_nem_tempo_sem_regime(
     ]:
         assert row['tvoo'] == 120
         assert row['diurno'] == 0
-        assert row['noturno'] == 0
+        assert row['noturno'] == 120
         assert row['nvg'] == 120
         assert row['sem_regime'] == 0
 
 
-async def test_tempo_sem_regime_desconta_os_tres_regimes_independentes(
+async def test_tempo_sem_regime_desconta_o_nvg_uma_vez(
     client, session, trip_user, trip_token, refs
 ):
     _, trip = trip_user
@@ -313,7 +313,7 @@ async def test_tempo_sem_regime_desconta_os_tres_regimes_independentes(
     total = response.json()['data']['aeronaves']['total']
     assert total['tvoo'] == 120
     assert total['diurno'] == 20
-    assert total['noturno'] == 30
+    assert total['noturno'] == 70
     assert total['nvg'] == 40
     assert total['sem_regime'] == 30
 
@@ -661,7 +661,7 @@ async def test_sem_cadastro_por_projeto_soma_regimes_por_projeto(
             'is_sim': False,
             'tvoo': 240,
             'diurno': 60,
-            'noturno': 30,
+            'noturno': 70,
             'nvg': 40,
             'sem_regime': 110,
             'horas_cadastro': 0,

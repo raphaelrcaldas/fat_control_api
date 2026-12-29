@@ -36,9 +36,7 @@ def _somar(total: MetricasAnuais, etapa: EtapaApurada) -> None:
     total.diurno += etapa.diurno
     total.noturno += etapa.noturno
     total.nvg += etapa.nvg
-    total.sem_regime += max(
-        etapa.tvoo - etapa.diurno - etapa.noturno - etapa.nvg, 0
-    )
+    total.sem_regime += max(etapa.tvoo - etapa.diurno - etapa.noturno, 0)
     total.pousos += etapa.pousos
     total.etapas += 1
     if total.ultimo_voo is None or etapa.data > total.ultimo_voo:
@@ -129,9 +127,7 @@ def apurar_por_projeto(
         linha.diurno += etapa.diurno
         linha.noturno += etapa.noturno
         linha.nvg += etapa.nvg
-        linha.sem_regime += max(
-            etapa.tvoo - etapa.diurno - etapa.noturno - etapa.nvg, 0
-        )
+        linha.sem_regime += max(etapa.tvoo - etapa.diurno - etapa.noturno, 0)
         if linha.ultimo_voo is None or etapa.data > linha.ultimo_voo:
             linha.ultimo_voo = etapa.data
     for saldo in saldos:

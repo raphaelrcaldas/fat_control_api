@@ -27,7 +27,7 @@ async def consultar_acumulados(
     """Agrega histórico em SQL; filtros anuais não incluem meses seguintes."""
     base = consultar_etapas(trip_id, org, fim, vinculos=False).subquery()
     sem_regime = sql_func.greatest(
-        base.c.tvoo - base.c.diurno - base.c.noturno - base.c.nvg, 0
+        base.c.tvoo - base.c.diurno - base.c.noturno, 0
     )
     campos = {
         'tvoo': base.c.tvoo,
@@ -110,10 +110,7 @@ async def apurar_mensal(
                     if nome not in {'sem_regime', 'funcoes'}
                 },
                 sem_regime=max(
-                    dados['tvoo']
-                    - dados['diurno']
-                    - dados['noturno']
-                    - dados['nvg'],
+                    dados['tvoo'] - dados['diurno'] - dados['noturno'],
                     0,
                 ),
             )

@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 
 
 class MetricasAnuais(BaseModel):
-    """Tempos em minutos. Diurno, noturno e NVG sao regimes independentes."""
+    """Tempos em minutos. O noturno inclui o NVG; `nvg` é parcela dele."""
 
     tvoo: int = 0
     diurno: int = 0

@@ -208,7 +208,7 @@ async def test_ois_e_funcoes_legadas_nao_duplicam_etapa_ou_horas(
     expected = {
         'tvoo': 120,
         'diurno': 60,
-        'noturno': 30,
+        'noturno': 60,
         'nvg': 30,
         'sem_regime': 0,
         'pousos': 2,
@@ -243,7 +243,7 @@ async def test_ois_e_funcoes_legadas_nao_duplicam_etapa_ou_horas(
 
 
 @pytest.mark.parametrize('sim', [False, True])
-async def test_nvg_independente_e_etapa_sem_oi(
+async def test_nvg_compoe_noturno_e_etapa_sem_oi(
     client,
     session,
     trip_user,
@@ -263,14 +263,14 @@ async def test_nvg_independente_e_etapa_sem_oi(
     block = report['simuladores' if sim else 'aeronaves']
     for key in ('total', 'acumulado_ano', 'acumulado_geral'):
         assert block[key]['tvoo'] == 240
-        assert block[key]['noturno'] == 0
+        assert block[key]['noturno'] == 120
         assert block[key]['nvg'] == 120
         assert block[key]['sem_regime'] == 120
     assert block['etapas'][0]['nvg'] == 120
-    assert block['etapas'][0]['noturno'] == 0
+    assert block['etapas'][0]['noturno'] == 120
     assert block['etapas'][1]['sem_regime'] == 120
     assert block['por_aeronave_funcao'][0]['nvg'] == 120
-    assert block['por_aeronave_funcao'][0]['noturno'] == 0
+    assert block['por_aeronave_funcao'][0]['noturno'] == 120
 
 
 async def test_missao_define_simulador_e_nao_cadastro_da_aeronave(

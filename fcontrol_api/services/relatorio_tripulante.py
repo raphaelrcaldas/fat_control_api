@@ -26,6 +26,8 @@ def consultar_etapas(
 ) -> Select:
     """Regimes agregados por etapa, escopo por missão e funções exercidas.
 
+    `noturno` inclui o NVG, como no SAGEM; `nvg` é parcela dele.
+
     Sem vínculos, cada etapa ocorre uma só vez, inclusive com tripulação
     histórica duplicada. Esse modo permite acumular o histórico em SQL.
     """
@@ -49,7 +51,7 @@ def consultar_etapas(
             .label('diurno'),
             sql_func
             .sum(OIEtapa.tvoo)
-            .filter(OIEtapa.reg == 'n')
+            .filter(OIEtapa.reg.in_(('n', 'v')))
             .label('noturno'),
             sql_func.sum(OIEtapa.tvoo).filter(OIEtapa.reg == 'v').label('nvg'),
         )

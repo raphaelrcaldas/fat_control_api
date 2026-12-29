@@ -38,7 +38,7 @@ class EtapaMensal(BaseModel):
 
 
 class ResumoMensal(BaseModel):
-    """Tempos em minutos; diurno, noturno e NVG são independentes.
+    """Tempos em minutos; o noturno inclui o NVG (`nvg` é parcela dele).
 
     Totais e acumulados terminam no mês consultado, limitados ao dia atual.
     """

@@ -421,7 +421,7 @@ def etapas_da_pessoa(
             .label('diurno'),
             sql_func
             .sum(OIEtapa.tvoo)
-            .filter(OIEtapa.reg == 'n')
+            .filter(OIEtapa.reg.in_(('n', 'v')))
             .label('noturno'),
             sql_func.sum(OIEtapa.tvoo).filter(OIEtapa.reg == 'v').label('nvg'),
         )
