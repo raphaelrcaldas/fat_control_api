@@ -292,6 +292,45 @@ async def test_get_comiss_by_id_includes_missoes(
     assert isinstance(resp['data']['missoes'], list)
 
 
+async def test_get_comiss_by_id_mesmo_afastamento_ordena_por_id(
+    client, session, token, users
+):
+    """Missoes com o mesmo afastamento saem sempre na mesma ordem."""
+    user, _ = users
+    today = date.today()
+    comiss = ComissFactory(
+        user_id=user.id,
+        data_ab=today - timedelta(days=30),
+        data_fc=today + timedelta(days=60),
+    )
+    afast = datetime.now() - timedelta(days=10)
+    missoes = [
+        FragMisFactory(afast=afast, regres=afast + timedelta(days=3))
+        for _ in range(3)
+    ]
+    session.add_all([comiss, *missoes])
+    await session.flush()
+    session.add_all([
+        UserFragFactory(frag_id=m.id, user_id=user.id, sit='c', p_g=user.p_g)
+        for m in missoes
+    ])
+    await session.commit()
+    ids = sorted(m.id for m in missoes)
+
+    # regravar a primeira muda a posicao fisica dela na tabela
+    primeira = next(m for m in missoes if m.id == ids[0])
+    primeira.obs = 'regravada'
+    await session.commit()
+
+    response = await client.get(
+        f'/cegep/comiss/{comiss.id}',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    assert [m['id'] for m in response.json()['data']['missoes']] == ids
+
+
 async def test_get_comiss_by_id_without_token(client, session, users):
     """Testa que requisicao sem token falha."""
     user, _ = users

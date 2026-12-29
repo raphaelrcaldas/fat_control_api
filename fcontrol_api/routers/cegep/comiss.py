@@ -489,7 +489,7 @@ async def get_cmto_by_id(
         .where(
             filtro_missoes_periodo(comiss.uae, comiss.data_ab, comiss.data_fc)
         )
-        .order_by(FragMis.afast)
+        .order_by(FragMis.afast, FragMis.id)
     )
 
     result = await session.execute(missoes_query)

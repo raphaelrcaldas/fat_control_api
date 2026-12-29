@@ -10,9 +10,9 @@ from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.cegep.comiss import ComissOrderBy
 
 # Paridade com client/src/app/(home)/cegep/comiss/comissDerivacoes.ts e
-# components/detail/metricas.ts (DIARIA_MINIMA) do mesmo diretório: dias
-# estimados do comparativo usam a referência fixa de 335, não a diária vigente
-# de cada militar. O comissDerivacoes.ts do FatBird é outro, com regra própria.
+# client/utils/financeiro.ts (VALOR_DIARIA): dias estimados do comparativo usam
+# a referência fixa de 335, não a diária vigente de cada militar. O
+# comissDerivacoes.ts do FatBird é outro, com regra própria.
 DIARIA_MINIMA = 335
 
 
