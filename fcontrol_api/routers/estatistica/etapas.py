@@ -106,6 +106,7 @@ async def list_etapas(
     trip_search: Annotated[str | None, Query()] = None,
     funcao: Annotated[str | None, Query(max_length=3)] = None,
     is_simulador: Annotated[bool, Query()] = False,
+    falta: Annotated[str | None, Query(pattern='^(sagem|parte1)$')] = None,
 ) -> ApiResponse[list[MissaoComEtapasOut]]:
     """Lista missoes com suas etapas, com filtros opcionais.
 
@@ -121,6 +122,9 @@ async def list_etapas(
     computada e a descricao sem subprograma e prefixo textual das que
     tem subprograma. `esf_aer_id`, `reg` e `tipo_missao_cod` casam na
     MESMA OI (um unico JOIN), nao em OIs diferentes da etapa.
+
+    `falta` (`sagem` ou `parte1`) traz so as etapas sem aquela
+    verificacao.
 
     `data_ini` posterior a `data_fim` retorna 422.
     """
@@ -155,6 +159,9 @@ async def list_etapas(
         )
     if anv:
         etapa_filter = etapa_filter.where(Etapa.anv.in_(anv))
+    if falta:
+        coluna = Etapa.sagem if falta == 'sagem' else Etapa.parte1
+        etapa_filter = etapa_filter.where(coluna.is_(False))
 
     needs_oi_join = any([esf_aer_id, reg, tipo_missao_cod])
     if needs_oi_join:

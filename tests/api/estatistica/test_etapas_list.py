@@ -319,3 +319,50 @@ async def test_esf_aer_id_e_tipo_casam_na_mesma_oi(
     assert etapa.id not in _etapa_ids(cruzado)
     assert mesma_oi.status_code == HTTPStatus.OK
     assert _etapa_ids(mesma_oi) == {etapa.id}
+
+
+@pytest.fixture
+async def etapas_pendentes(session, etapas_por_esforco):
+    """A etapa 'curto' fica sem SAGEM; a 'longo', sem Parte 1."""
+    curto = await session.get(Etapa, etapas_por_esforco['curto'][1])
+    longo = await session.get(Etapa, etapas_por_esforco['longo'][1])
+    curto.sagem = False
+    longo.parte1 = False
+    await session.commit()
+    return etapas_por_esforco
+
+
+@pytest.mark.parametrize(
+    ('falta', 'esperada'), [('sagem', 'curto'), ('parte1', 'longo')]
+)
+async def test_falta_traz_so_as_sem_a_verificacao(
+    client, token, etapas_pendentes, falta, esperada
+):
+    resp = await client.get(
+        URL, params={**PERIODO, 'falta': falta}, headers=_auth(token)
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    assert _etapa_ids(resp) == {etapas_pendentes[esperada][1]}
+
+
+async def test_falta_combina_com_outro_filtro(client, token, etapas_pendentes):
+    esf_longo = etapas_pendentes['longo'][0]
+
+    resp = await client.get(
+        URL,
+        params={**PERIODO, 'falta': 'sagem', 'esf_aer_id': esf_longo},
+        headers=_auth(token),
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    assert _etapa_ids(resp) == set()
+
+
+@pytest.mark.parametrize('valor', ['', 'p1', 'SAGEM', 'sagem,parte1'])
+async def test_falta_invalida_422(client, token, valor):
+    resp = await client.get(
+        URL, params={**PERIODO, 'falta': valor}, headers=_auth(token)
+    )
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
