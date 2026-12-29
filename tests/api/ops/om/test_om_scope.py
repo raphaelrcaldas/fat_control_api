@@ -125,7 +125,13 @@ async def test_create_com_tripulante_de_outra_org_400(client, trip_1gt, token):
 
 
 async def test_update_com_tripulante_de_outra_org_400(
-    client, session, users, trip_1gt, token
+    client,
+    session,
+    users,
+    trip_1gt,
+    token,
+    completar_om,
+    tripulacao_minima,
 ):
     """O mesmo escopo vale na edição, que apaga e recria a tripulação."""
     user, _ = users
@@ -133,10 +139,11 @@ async def test_update_com_tripulante_de_outra_org_400(
     session.add(om)
     await session.commit()
     await session.refresh(om)
+    await completar_om(om)
 
     resp = await client.put(
         f'{URL}{om.id}',
-        json={'tripulacao': {'pil': [trip_1gt.id]}},
+        json={'tripulacao': {**tripulacao_minima, 'pil': [trip_1gt.id]}},
         headers=_auth(token),
     )
     assert resp.status_code == HTTPStatus.BAD_REQUEST

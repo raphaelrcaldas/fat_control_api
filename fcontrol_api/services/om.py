@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from fcontrol_api.models.shared.aeronaves import Aeronave
 from fcontrol_api.models.shared.funcoes import FuncaoUae
 from fcontrol_api.models.shared.om import (
     OrdemEtapa,
@@ -96,6 +97,68 @@ def validar_integridade_etapas(
             f'Esforço aéreo da OM ({esf_aer} min) deve ser maior ou '
             f'igual à soma do tempo de voo das etapas ({soma} min)'
         )
+
+    if erros:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='; '.join(erros),
+        )
+
+
+async def assert_aeronave_cadastrada(
+    session: AsyncSession, matricula: str
+) -> None:
+    """Sem isto a FK de `matricula_anv` estoura como erro 500."""
+    if not await session.get(Aeronave, matricula):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Selecione uma aeronave cadastrada',
+        )
+
+
+async def validar_ordem_aprovada(
+    session: AsyncSession,
+    *,
+    uae: str,
+    tipo: str,
+    etapas: Sequence[EtapaLike],
+    funcoes_tripuladas: set[str],
+    numero: str | None,
+) -> None:
+    """
+    Uma ordem aprovada nunca fica incompleta.
+
+    Recebe o estado resultante da ordem e espelha os obrigatorios do
+    `validateForm` do frontend (useOrdemForm.ts). Piloto, mecanico e
+    loadmaster so sao exigidos se a unidade opera a funcao.
+    `numero` e o resultante de uma ordem que ja estava aprovada; None (na
+    aprovacao, em que ele ainda vai ser emitido) nao e conferido.
+
+    Levanta HTTPException 400 com todos os erros encontrados.
+    """
+    erros: list[str] = []
+    if numero is not None and numero.strip() in {'', 'auto'}:
+        erros.append('Número da OM é obrigatório')
+    if not tipo.strip():
+        erros.append('Descrição da missão é obrigatória')
+    if not etapas:
+        erros.append('Pelo menos uma etapa é obrigatória')
+
+    funcoes_uae = set(
+        await session.scalars(
+            select(FuncaoUae.func_cod).where(
+                FuncaoUae.uae == uae,
+                FuncaoUae.active.is_(True),
+            )
+        )
+    )
+    for funcao, nome in (
+        ('pil', 'Piloto'),
+        ('mc', 'Mecânico'),
+        ('lm', 'Loadmaster'),
+    ):
+        if funcao in funcoes_uae and funcao not in funcoes_tripuladas:
+            erros.append(f'Pelo menos 1 {nome} é obrigatório')
 
     if erros:
         raise HTTPException(

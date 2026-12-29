@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 import pytest
 
 from fcontrol_api.models.security.resources import (
@@ -8,6 +10,12 @@ from fcontrol_api.models.security.resources import (
     UserRole,
 )
 from fcontrol_api.models.shared.aeronaves import Aeronave
+from fcontrol_api.models.shared.om import OrdemTripulacao
+from tests.factories import (
+    OrdemEtapaFactory,
+    TripFactory,
+    UserFactory,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -83,3 +91,42 @@ async def om_editor_token(users, session, make_org_token):
     await session.commit()
 
     return await make_org_token(user)
+
+
+@pytest.fixture
+async def tripulacao_minima(session):
+    """Tripulação que satisfaz os obrigatórios de uma OM aprovada."""
+    militar = UserFactory()
+    session.add(militar)
+    await session.flush()
+
+    trip = TripFactory(user_id=militar.id)
+    session.add(trip)
+    await session.commit()
+    await session.refresh(trip)
+
+    return {'pil': [trip.id], 'mc': [trip.id], 'lm': [trip.id]}
+
+
+@pytest.fixture
+def completar_om(session, tripulacao_minima):
+    """Grava etapa e tripulação mínima numa OM criada pela factory."""
+
+    async def _completar(ordem):
+        ordem.esf_aer = 600  # cobre o tempo de voo da etapa
+        # minutos múltiplos de 5: a resposta valida a etapa gravada
+        dt_dep = datetime(2025, 6, 15, 10, tzinfo=timezone.utc)
+        session.add(OrdemEtapaFactory(ordem_id=ordem.id, dt_dep=dt_dep))
+        session.add_all([
+            OrdemTripulacao(
+                ordem_id=ordem.id,
+                tripulante_id=ids[0],
+                funcao=funcao,
+                p_g='cb',
+            )
+            for funcao, ids in tripulacao_minima.items()
+        ])
+        await session.commit()
+        await session.refresh(ordem, ['etapas', 'tripulacao'])
+
+    return _completar

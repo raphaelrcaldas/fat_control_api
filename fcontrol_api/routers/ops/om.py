@@ -29,7 +29,11 @@ from fcontrol_api.schemas.ops.om import (
     OrdemMissaoUpdate,
     RouteSuggestionOut,
 )
-from fcontrol_api.schemas.response import ApiPaginatedResponse, ApiResponse
+from fcontrol_api.schemas.response import (
+    ApiErrorResponse,
+    ApiPaginatedResponse,
+    ApiResponse,
+)
 from fcontrol_api.security import (
     ActiveOrg,
     get_current_user,
@@ -38,11 +42,13 @@ from fcontrol_api.security import (
 )
 from fcontrol_api.services.logs import log_user_action, ordem_snapshot
 from fcontrol_api.services.om import (
+    assert_aeronave_cadastrada,
     assert_numero_om_livre,
     criar_tripulacao_batch,
     emitir_numero_om,
     montar_etapa,
     validar_integridade_etapas,
+    validar_ordem_aprovada,
 )
 from fcontrol_api.utils.responses import paginated_response, success_response
 from fcontrol_api.utils.strings import escape_like
@@ -465,6 +471,18 @@ async def get_ordem_logs(id: int, session: Session, active_org: ActiveOrg):
     '/',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[OrdemMissaoOut],
+    summary='Criar ordem de missão',
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Sem organização ativa; aeronave não cadastrada; etapas com '
+                'decolagem repetida ou horários sobrepostos; `esf_aer` menor '
+                'que o tempo de voo somado; função não operada pela unidade; '
+                'tripulante não encontrado na unidade'
+            ),
+        },
+    },
 )
 async def create_ordem(
     ordem_data: OrdemMissaoCreate,
@@ -473,7 +491,17 @@ async def create_ordem(
     active_org: ActiveOrg,
     _: Annotated[User, CreateOM],
 ):
-    """Cria uma nova ordem de missão"""
+    """
+    Cria uma ordem de missão na organização ativa, sempre como rascunho.
+
+    Exige `ops.ordem_missao.create`. O rascunho pode ficar incompleto (sem
+    descrição, etapas ou tripulação), mas a aeronave tem de existir. O número
+    nasce `auto`; `data_saida` é derivada das etapas. Com etapas, envie
+    `esf_aer` maior ou igual à soma do tempo de voo delas. A criação é
+    registrada no histórico da ordem.
+    """
+
+    await assert_aeronave_cadastrada(session, ordem_data.matricula_anv)
 
     # Integridade das etapas x esforço aéreo (regras de negócio no
     # backend; continuidade só é exigida na aprovação)
@@ -568,6 +596,28 @@ async def create_ordem(
     '/{id}',
     status_code=HTTPStatus.OK,
     response_model=ApiResponse[OrdemMissaoOut],
+    summary='Atualizar, aprovar ou cancelar ordem de missão',
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Sem organização ativa; ordem cancelada; transição de status '
+                'inválida; aeronave não cadastrada; ordem aprovada '
+                'incompleta ou sem número; etapas com decolagem '
+                'repetida, horários sobrepostos ou, se aprovada, rota '
+                'descontínua; `esf_aer` menor que o tempo de voo somado; '
+                'número editado sem a ordem estar aprovada ou já usado no '
+                'ano; função não operada pela unidade; tripulante não '
+                'encontrado na unidade'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Ordem inexistente, excluída ou de outra organização'
+            ),
+        },
+    },
 )
 async def update_ordem(
     id: int,
@@ -577,7 +627,21 @@ async def update_ordem(
     active_org: ActiveOrg,
     _: Annotated[User, UpdateOM],
 ):
-    """Atualiza uma ordem de missão existente"""
+    """
+    Edita uma ordem de missão da organização ativa, aprova ou cancela.
+
+    Exige `ops.ordem_missao.update`; mudar o status exige também
+    `ops.ordem_missao.status.update`. A atualização é parcial, mas etapas,
+    tripulação, etiquetas e ordens especiais enviadas substituem as gravadas.
+
+    Uma ordem que resulte `aprovada` (aprovação ou edição) precisa de
+    descrição, ao menos uma etapa, rota contínua e, para cada função que a
+    unidade opera entre piloto (`pil`), mecânico (`mc`) e loadmaster (`lm`),
+    ao menos um tripulante. A aprovação gera o número da ordem; depois disso
+    ele não pode ser apagado nem voltar a `auto`. O cancelamento altera só o
+    status, não tem volta e mantém o número reservado. As mudanças são
+    registradas no histórico da ordem.
+    """
     ordem = await session.scalar(
         select(OrdemMissao).where(
             OrdemMissao.id == id,
@@ -676,6 +740,12 @@ async def update_ordem(
             message='Ordem de missão cancelada com sucesso',
         )
 
+    if (
+        ordem_data.matricula_anv is not None
+        and ordem_data.matricula_anv != ordem.matricula_anv
+    ):
+        await assert_aeronave_cadastrada(session, ordem_data.matricula_anv)
+
     # Integridade: valida as etapas resultantes (payload ou as já
     # persistidas) contra o esforço aéreo resultante; a continuidade da
     # rota é exigida quando a ordem resulta aprovada
@@ -692,6 +762,41 @@ async def update_ordem(
         exigir_continuidade=status_final == 'aprovada',
     )
 
+    # Completude, sobre o estado resultante: chave ausente mantém o
+    # gravado; `etapas`/`tripulacao` enviadas como null apagam a coleção.
+    if status_final == 'aprovada':
+        if 'tripulacao' in ordem_data.model_fields_set:
+            enviada = ordem_data.tripulacao
+            funcoes_tripuladas = {
+                funcao
+                for funcao, ids in (enviada.root if enviada else {}).items()
+                if ids
+            }
+        else:
+            funcoes_tripuladas = {t.funcao for t in ordem.tripulacao}
+
+        await validar_ordem_aprovada(
+            session,
+            uae=active_org,
+            tipo=(
+                ordem_data.tipo if ordem_data.tipo is not None else ordem.tipo
+            ),
+            etapas=(
+                ordem_data.etapas or []
+                if 'etapas' in ordem_data.model_fields_set
+                else ordem.etapas
+            ),
+            funcoes_tripuladas=funcoes_tripuladas,
+            # Na aprovação o número ainda vai ser emitido
+            numero=(
+                None
+                if ordem.status != 'aprovada'
+                else ordem_data.numero
+                if ordem_data.numero is not None
+                else ordem.numero
+            ),
+        )
+
     # Identificar transição para aprovada para gerar número
     if (
         ordem_data.status == 'aprovada'
@@ -700,12 +805,6 @@ async def update_ordem(
     ):
         # Garantir que temos a data_saida
         ordem.data_saida = _data_saida_de(ordem_data.etapas or ordem.etapas)
-
-        if not ordem.data_saida:
-            raise HTTPException(
-                status_code=HTTPStatus.BAD_REQUEST,
-                detail='A ordem deve ter pelo menos uma etapa',
-            )
 
         # A numeração (advisory lock + MAX+1) e a checagem de unicidade
         # vivem no serviço. `data_saida` acabou de ser derivada das

@@ -283,9 +283,16 @@ async def test_update_etapas_removidas_entram_no_diff(client, session, token):
     assert json.loads(logs[0].after)['etapas'] == []
 
 
-async def test_update_cancelamento_loga(client, session, token):
+async def test_update_cancelamento_loga(
+    client, session, token, tripulacao_minima
+):
     """Cancelamento (early return do endpoint) tambem grava log."""
-    data = await _criar_ordem(client, token, etapas=[_make_etapa()])
+    data = await _criar_ordem(
+        client,
+        token,
+        etapas=[_make_etapa()],
+        tripulacao=tripulacao_minima,
+    )
 
     # A maquina de estados so permite cancelar o que ja foi aprovado.
     aprovacao = await client.put(

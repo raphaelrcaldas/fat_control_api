@@ -101,7 +101,7 @@ async def test_update_ordem_deleted_returns_404(client, session, users, token):
 
 
 async def test_update_rascunho_to_aprovada_generates_numero(
-    client, session, users, token
+    client, session, users, token, tripulacao_minima
 ):
     """Transicao rascunho -> aprovada gera numero sequencial."""
     user, _ = users
@@ -123,6 +123,7 @@ async def test_update_rascunho_to_aprovada_generates_numero(
         json={
             'status': 'aprovada',
             'etapas': [etapa_payload],
+            'tripulacao': tripulacao_minima,
             'esf_aer': 90,
         },
         headers={'Authorization': f'Bearer {token}'},
@@ -135,7 +136,7 @@ async def test_update_rascunho_to_aprovada_generates_numero(
 
 
 async def test_update_aprovada_sequential_numero(
-    client, session, users, token
+    client, session, users, token, tripulacao_minima
 ):
     """Segundo aprovacao no mesmo ano/UAE gera numero 002."""
     user, _ = users
@@ -167,6 +168,7 @@ async def test_update_aprovada_sequential_numero(
         json={
             'status': 'aprovada',
             'etapas': [etapa_payload],
+            'tripulacao': tripulacao_minima,
             'esf_aer': 90,
         },
         headers={'Authorization': f'Bearer {token}'},
@@ -177,7 +179,9 @@ async def test_update_aprovada_sequential_numero(
     assert data['numero'] == '002'
 
 
-async def test_update_aprovada_requires_etapa(client, session, users, token):
+async def test_update_aprovada_requires_etapa(
+    client, session, users, token, tripulacao_minima
+):
     """Transicao para aprovada sem etapas falha (400)."""
     user, _ = users
 
@@ -193,11 +197,12 @@ async def test_update_aprovada_requires_etapa(client, session, users, token):
 
     response = await client.put(
         f'{BASE_URL}/{ordem.id}',
-        json={'status': 'aprovada'},
+        json={'status': 'aprovada', 'tripulacao': tripulacao_minima},
         headers={'Authorization': f'Bearer {token}'},
     )
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert response.json()['message'] == 'Pelo menos uma etapa é obrigatória'
 
 
 async def test_update_aprovada_broken_route_continuity_fails(
@@ -324,7 +329,7 @@ async def test_update_etapas_updates_data_saida(client, session, users, token):
     assert data['data_saida'] == '2025-07-20'
 
 
-async def test_update_etiquetas(client, session, users, token):
+async def test_update_etiquetas(client, session, users, token, completar_om):
     """Atualizacao de etiquetas substitui as existentes."""
     user, _ = users
 
@@ -342,6 +347,7 @@ async def test_update_etiquetas(client, session, users, token):
 
     ordem.etiquetas.append(etq1)
     await session.commit()
+    await completar_om(ordem)
 
     response = await client.put(
         f'{BASE_URL}/{ordem.id}',
@@ -380,7 +386,7 @@ async def test_update_manual_numero_only_approved(
 
 
 async def test_update_manual_numero_approved_success(
-    client, session, users, token
+    client, session, users, token, completar_om
 ):
     """Edicao manual de numero funciona para ordens aprovadas."""
     user, _ = users
@@ -395,6 +401,7 @@ async def test_update_manual_numero_approved_success(
     session.add(ordem)
     await session.commit()
     await session.refresh(ordem)
+    await completar_om(ordem)
 
     response = await client.put(
         f'{BASE_URL}/{ordem.id}',
@@ -408,7 +415,7 @@ async def test_update_manual_numero_approved_success(
 
 
 async def test_update_manual_numero_duplicate_fails(
-    client, session, users, token
+    client, session, users, token, completar_om
 ):
     """Edicao manual com numero duplicado no mesmo ano/UAE falha."""
     user, _ = users
@@ -430,6 +437,7 @@ async def test_update_manual_numero_duplicate_fails(
     session.add_all([existing, ordem])
     await session.commit()
     await session.refresh(ordem)
+    await completar_om(ordem)
 
     response = await client.put(
         f'{BASE_URL}/{ordem.id}',
@@ -438,6 +446,7 @@ async def test_update_manual_numero_duplicate_fails(
     )
 
     assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert 'Já existe uma ordem' in response.json()['message']
 
 
 async def test_update_status_requires_status_permission(
@@ -819,7 +828,7 @@ async def test_update_aceita_funcao_do_catalogo_da_unidade(
 
 
 async def test_update_funcao_nao_operada_pela_unidade_400(
-    client, session, users, token
+    client, session, users, token, completar_om, tripulacao_minima
 ):
     """Funcao fora do catalogo da unidade falha alto, sem perda silenciosa."""
     user, _ = users
@@ -837,10 +846,11 @@ async def test_update_funcao_nao_operada_pela_unidade_400(
     session.add(ordem)
     await session.commit()
     await session.refresh(ordem)
+    await completar_om(ordem)
 
     resp = await client.put(
         f'{BASE_URL}/{ordem.id}',
-        json={'tripulacao': {'xx': [trip.id]}},
+        json={'tripulacao': {**tripulacao_minima, 'xx': [trip.id]}},
         headers={'Authorization': f'Bearer {token}'},
     )
     assert resp.status_code == HTTPStatus.BAD_REQUEST
