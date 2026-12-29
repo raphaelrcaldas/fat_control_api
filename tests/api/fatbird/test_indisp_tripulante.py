@@ -11,7 +11,7 @@ A leitura segue aberta dentro da org (a lista de tripulação já mostra as
 indisponibilidades de todos), só barrando cross-org.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http import HTTPStatus
 
 import pytest
@@ -285,3 +285,9 @@ async def test_nao_remove_a_de_outro(client, session, trip_token, outro_trip):
     session.expire_all()
     db = await session.get(Indisp, indisp_id)
     assert db.deleted_at is None
+
+    # Já excluída, segue 403: a recusa não conta a situação do registro.
+    db.deleted_at = datetime.now(timezone.utc)
+    await session.commit()
+    resp = await client.delete(f'{URL}{indisp_id}', headers=auth(trip_token))
+    assert resp.status_code == HTTPStatus.FORBIDDEN

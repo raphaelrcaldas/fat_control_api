@@ -514,10 +514,13 @@ async def delete_indisp(
     user: CurrentUser,
     app_client: AppClient,
 ):
+    # Linha travada até o commit: dois pedidos simultâneos passariam os dois
+    # pela checagem de `deleted_at`.
     indisp = await session.scalar(
         select(Indisp)
         .join(Tripulante, Tripulante.user_id == Indisp.user_id)
         .where(Indisp.id == id, Tripulante.uae == active_org)
+        .with_for_update(of=Indisp)
     )
 
     if not indisp:
@@ -531,6 +534,12 @@ async def delete_indisp(
     await ensure_org_permission_or_owner(
         user, session, active_org, 'ops.indisp', 'delete', indisp.user_id
     )
+
+    if indisp.deleted_at is not None:
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Indisponibilidade já excluída',
+        )
 
     await ensure_prazo_tripulante(
         user,
