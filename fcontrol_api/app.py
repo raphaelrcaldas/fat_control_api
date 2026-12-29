@@ -23,6 +23,12 @@ from fcontrol_api.middlewares import middleware_stack
 
 mark('app.py: middlewares imported')
 
+from fcontrol_api.openapi import (
+    DESCRIPTION,
+    TITLE,
+    generate_operation_id,
+    setup_openapi,
+)
 from fcontrol_api.settings import Settings
 
 mark('app.py: settings imported')
@@ -33,7 +39,11 @@ mark('app.py: settings imported')
 # (ensure_bucket, _get_client, etc.) rodam na 1ª requisição que delas
 # precisar — se o storage estiver fora no momento do deploy, a API ainda
 # sobe e serve endpoints que não dependem dele. Ver services/storage.py.
-app = FastAPI()
+app = FastAPI(
+    title=TITLE,
+    description=DESCRIPTION,
+    generate_unique_id_function=generate_operation_id,
+)
 
 app.add_exception_handler(HTTPException, http_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
@@ -60,5 +70,6 @@ app.add_middleware(
 )
 
 app.include_router(routers.router)
+setup_openapi(app)
 
 mark('app.py: app fully configured')
