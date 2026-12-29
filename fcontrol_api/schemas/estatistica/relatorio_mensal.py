@@ -16,7 +16,7 @@ class FuncaoEtapaMensal(BaseModel):
 
 
 class EtapaMensal(BaseModel):
-    """Uma linha por etapa; tempos em minutos e regimes independentes."""
+    """Uma linha por etapa; tempos em minutos. O noturno inclui o NVG."""
 
     id: int
     data: date

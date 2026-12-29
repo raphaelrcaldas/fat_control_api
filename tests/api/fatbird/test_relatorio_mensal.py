@@ -402,6 +402,32 @@ async def test_voos_futuros_nao_compoem_relatorio_ou_acumulados(
         assert real[key]['ultimo_voo'] == hoje.isoformat()
 
 
+async def test_tempo_sem_regime_desconta_o_nvg_uma_vez(
+    client, session, trip_user, trip_token, monthly_refs
+):
+    _, trip = trip_user
+    await criar_etapa(
+        session,
+        monthly_refs,
+        trip.id,
+        regimes=(('d', 20), ('n', 30), ('v', 40)),
+    )
+    await session.commit()
+    block = (await consultar(client, trip.id, trip_token))['aeronaves']
+    for row in (
+        block['total'],
+        block['acumulado_ano'],
+        block['acumulado_geral'],
+        block['etapas'][0],
+        block['por_aeronave_funcao'][0],
+    ):
+        assert row['tvoo'] == 120
+        assert row['diurno'] == 20
+        assert row['noturno'] == 70
+        assert row['nvg'] == 40
+        assert row['sem_regime'] == 30
+
+
 @pytest.mark.parametrize('sim', [False, True])
 async def test_regimes_acima_do_tvoo_nao_geram_sem_regime_negativo(
     client,
