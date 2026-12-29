@@ -128,3 +128,26 @@ async def test_summary_comiss_nao_vaza_orcamento_de_outra_org(
     data = resp.json()['data']
     assert data['orcamento_id'] is None
     assert data['total']['orcamento'] == 0.0
+
+
+@pytest.mark.parametrize(
+    ('recurso', 'esperado'),
+    [
+        ('cegep.comiss', HTTPStatus.FORBIDDEN),
+        ('cegep.orcamento', HTTPStatus.OK),
+        ('cegep.comiss.propostas', HTTPStatus.OK),
+    ],
+)
+async def test_summary_comiss_exige_orcamento_ou_propostas(
+    client, users, conceder, make_org_token, recurso, esperado
+):
+    """Ver comissionamentos não dá acesso ao orçamento."""
+    _, other = users
+    await conceder(other, recurso, 'view')
+    token = await make_org_token(other, active_org='11gt')
+
+    resp = await client.get(
+        '/cegep/comiss/summary?ano=2026', headers=_auth(token)
+    )
+
+    assert resp.status_code == esperado

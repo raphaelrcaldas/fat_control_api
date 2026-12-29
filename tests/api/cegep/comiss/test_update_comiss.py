@@ -124,10 +124,10 @@ async def test_update_comiss_success(
         'status': 'aberto',
         'dep': True,
         'data_ab': comiss_existente.data_ab.isoformat(),
-        'qtd_aj_ab': 35.0,
+        'qtd_aj_ab': 2.0,
         'valor_aj_ab': 6000.00,
         'data_fc': new_data_fc,
-        'qtd_aj_fc': 35.0,
+        'qtd_aj_fc': 2.0,
         'valor_aj_fc': 6000.00,
         'dias_cumprir': 70,
         'doc_prop': comiss_existente.doc_prop,
@@ -162,10 +162,10 @@ async def test_update_comiss_not_found(client, token, users):
         'status': 'aberto',
         'dep': False,
         'data_ab': date.today().isoformat(),
-        'qtd_aj_ab': 30.0,
+        'qtd_aj_ab': 1.5,
         'valor_aj_ab': 5000.00,
         'data_fc': (date.today() + timedelta(days=90)).isoformat(),
-        'qtd_aj_fc': 30.0,
+        'qtd_aj_fc': 1.5,
         'valor_aj_fc': 5000.00,
         'dias_cumprir': 60,
         'doc_prop': 'PROP-0001/2025',
@@ -207,10 +207,10 @@ async def test_update_comiss_date_conflict(
         'status': 'aberto',
         'dep': False,
         'data_ab': comiss_existente.data_ab.isoformat(),
-        'qtd_aj_ab': 30.0,
+        'qtd_aj_ab': 1.5,
         'valor_aj_ab': 5000.00,
         'data_fc': (today + timedelta(days=150)).isoformat(),  # Conflita
-        'qtd_aj_fc': 30.0,
+        'qtd_aj_fc': 1.5,
         'valor_aj_fc': 5000.00,
         'dias_cumprir': 60,
         'doc_prop': 'PROP-0001/2025',
@@ -259,10 +259,10 @@ async def test_update_comiss_missoes_fora_escopo(
         'status': 'aberto',
         'dep': False,
         'data_ab': comiss_existente.data_ab.isoformat(),
-        'qtd_aj_ab': 30.0,
+        'qtd_aj_ab': 1.5,
         'valor_aj_ab': 5000.00,
         'data_fc': (date.today() + timedelta(days=20)).isoformat(),
-        'qtd_aj_fc': 30.0,
+        'qtd_aj_fc': 1.5,
         'valor_aj_fc': 5000.00,
         'dias_cumprir': 60,
         'doc_prop': 'PROP-0001/2025',
@@ -382,10 +382,10 @@ async def test_update_comiss_without_token(client, session, users):
         'status': 'fechado',
         'dep': False,
         'data_ab': comiss.data_ab.isoformat(),
-        'qtd_aj_ab': 30.0,
+        'qtd_aj_ab': 1.5,
         'valor_aj_ab': 5000.00,
         'data_fc': comiss.data_fc.isoformat(),
-        'qtd_aj_fc': 30.0,
+        'qtd_aj_fc': 1.5,
         'valor_aj_fc': 5000.00,
         'dias_cumprir': 60,
         'doc_prop': 'PROP-0001/2025',
@@ -399,3 +399,59 @@ async def test_update_comiss_without_token(client, session, users):
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+
+@pytest.mark.parametrize(
+    ('mudanca', 'esperado'),
+    [
+        *[({'qtd_aj_ab': q, 'qtd_aj_fc': q}, 200) for q in (0.5, 1.0, 2.0)],
+        *[({'qtd_aj_ab': q}, 422) for q in (0, 1.3, 2.5)],
+        *[({'qtd_aj_fc': q}, 422) for q in (0, 1.3, 2.5)],
+        *[({'doc_prop': v}, 422) for v in ('', '   ')],
+        *[({'doc_aut': v}, 422) for v in ('', '   ')],
+    ],
+)
+async def test_update_comiss_contrato_de_escrita(
+    client, token, users, comiss_existente, mudanca, esperado
+):
+    user, _ = users
+    payload = _payload_fechamento(
+        comiss_existente, user.id, comiss_existente.data_fc
+    )
+
+    response = await client.put(
+        f'/cegep/comiss/{comiss_existente.id}',
+        headers={'Authorization': f'Bearer {token}'},
+        json={**payload, 'status': 'aberto', **mudanca},
+    )
+
+    assert response.status_code == esperado, response.text
+
+
+async def test_update_fechado_qtd_inteira_nao_conta_como_mudanca(
+    client, session, token, users
+):
+    """2.0 gravado e 2 no payload: sem 409 e sem log de alteração."""
+    user, _ = users
+    comiss = ComissFactory(
+        user_id=user.id, status='fechado', qtd_aj_ab=2.0, qtd_aj_fc=1.0
+    )
+    session.add(comiss)
+    await session.commit()
+    headers = {'Authorization': f'Bearer {token}'}
+    payload = _payload_fechamento(comiss, user.id, comiss.data_fc)
+
+    response = await client.put(
+        f'/cegep/comiss/{comiss.id}',
+        headers=headers,
+        json={
+            **payload,
+            'qtd_aj_ab': 2,
+            'qtd_aj_fc': 1,
+            'doc_enc': comiss.doc_enc,
+        },
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.text
+    detalhe = await client.get(f'/cegep/comiss/{comiss.id}', headers=headers)
+    assert detalhe.json()['data']['logs'] == []

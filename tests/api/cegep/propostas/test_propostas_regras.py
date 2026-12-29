@@ -99,13 +99,14 @@ async def test_mesmo_militar_em_cenarios_diferentes_e_permitido(
     assert resp.status_code == HTTPStatus.OK
 
 
-@pytest.mark.parametrize('qtd', [0, 3, 0.7])
+@pytest.mark.parametrize('qtd', [0, 3, 0.7, 1.3])
+@pytest.mark.parametrize('campo', ['qtd_ab', 'qtd_fc'])
 async def test_qtd_ajuda_fora_da_lista_fechada(
-    client, token, proposta, militar_11gt, qtd
+    client, token, proposta, militar_11gt, campo, qtd
 ):
     """Mesma regra do `ComissForm`: {0,5 | 1 | 1,5 | 2}."""
     corpo = payload_com_linhas(proposta, [linha(militar_11gt.id)])
-    corpo['cenarios'][0]['linhas'][0]['qtd_ab'] = qtd
+    corpo['cenarios'][0]['linhas'][0][campo] = qtd
 
     resp = await client.put(
         f'{URL}{proposta["id"]}', json=corpo, headers=auth(token)

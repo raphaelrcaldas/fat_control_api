@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from fcontrol_api.schemas.cegep.comiss import QtdAjuda
 from fcontrol_api.schemas.users import UserPublic
 
 #: Ids da paleta de cenários. A UI mapeia cada id para classes Tailwind
@@ -32,11 +33,6 @@ CenarioCorId = Literal[
 ]
 
 PropostaStatus = Literal['rascunho']
-
-#: Quantidade de ajuda de custo: lista fechada do domínio, a mesma do
-#: `ComissForm` (step 0,5 e teto 2; zero reprova).
-QtdAjuda = Literal[0.5, 1, 1.5, 2]
-
 
 #: Teto do valor-base: a coluna é `Numeric(14, 2)`, e sem este limite um
 #: valor com dígitos demais estoura no banco (`numeric field overflow`) —

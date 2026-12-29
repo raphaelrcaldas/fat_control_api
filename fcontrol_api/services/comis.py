@@ -179,10 +179,15 @@ async def verificar_conflito_comiss(
 async def bloquear_militar_comiss(user_id: int, session: AsyncSession) -> None:
     """FOR NO KEY UPDATE serializa benefícios sem bloquear FKs de missão."""
     with session.no_autoflush:
-        await session.scalar(
+        militar = await session.scalar(
             select(User.id)
             .where(User.id == user_id)
             .with_for_update(key_share=True)
+        )
+    if militar is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Militar não encontrado',
         )
 
 

@@ -31,6 +31,7 @@ from fcontrol_api.schemas.cegep.comiss import (
 )
 from fcontrol_api.schemas.cegep.missoes import FragMisEmbed, FragMisSchema
 from fcontrol_api.schemas.response import (
+    ApiErrorResponse,
     ApiPaginatedResponse,
     ApiResponse,
     ResponseStatus,
@@ -40,6 +41,7 @@ from fcontrol_api.security import (
     ActiveOrg,
     ensure_org_permission_or_owner,
     get_current_user,
+    has_org_permission,
     permission_checker,
 )
 from fcontrol_api.services.comis import (
@@ -308,16 +310,38 @@ async def get_cmtos(
     '/summary',
     summary='Obter resumo orçamentário dos comissionamentos do ano',
     response_model=ApiResponse[ComissSummaryResponse],
-    dependencies=[ViewComiss],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': 'Sem organização ativa',
+        },
+    },
 )
 async def get_summary(
     session: Session,
-    ano: int,
+    ano: Annotated[int, Query(description='Ano de abertura ou de fechamento')],
     active_org: ActiveOrg,
+    current_user: CurrentUser,
 ):
+    """Retorna teto, gasto, previsão e comissionamentos do ano escolhido.
+
+    Exige `cegep.orcamento.view` ou `cegep.comiss.propostas.view`: a página
+    da proposta compara os cenários com os mesmos números.
+    `cegep.comiss.view` não basta.
     """
-    Retorna o summary orçamentário dos comissionamentos do ano escolhido.
-    """
+    if not (
+        await has_org_permission(
+            current_user, session, active_org, 'cegep.orcamento', 'view'
+        )
+        or await has_org_permission(
+            current_user, session, active_org, 'cegep.comiss.propostas', 'view'
+        )
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail='Permissão negada: cegep.orcamento.view',
+        )
+
     query = (
         select(Comissionamento)
         .join(User)
@@ -577,6 +601,27 @@ async def get_cmto_by_id(
     summary='Criar comissionamento',
     response_model=ApiResponse[None],
     dependencies=[CreateComiss],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Sem organização ativa; militar já com comissionamento '
+                'aberto; período em conflito com outro do militar; criação '
+                'fechada sem atender às regras de fechamento'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Militar não encontrado',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Criação fechada: as missões do período mudaram durante o '
+                'cadastro; repita'
+            ),
+        },
+    },
 )
 async def create_cmto(
     session: Session,
@@ -584,6 +629,14 @@ async def create_cmto(
     active_org: ActiveOrg,
     comiss: ComissSchema,
 ):
+    """Cria o comissionamento de um militar na organização ativa.
+
+    Exige a permissão `cegep.comiss.create`. Cada militar tem no máximo um
+    comissionamento aberto, e os períodos não se sobrepõem, considerando
+    todas as organizações. Com `status` `fechado`, as regras de fechamento
+    são validadas: missões no período, meta cumprida, custos conferidos e
+    `data_fc` igual ao regresso da última missão.
+    """
     if comiss.status == 'fechado':
         # O comissionamento novo só fica visível no commit; sem estes locks,
         # exclusão ou edição de missão confirmariam entre a leitura das
@@ -629,6 +682,28 @@ async def create_cmto(
     summary='Atualizar comissionamento',
     response_model=ApiResponse[None],
     dependencies=[UpdateComiss],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Sem organização ativa; `id` diferente do da URL; titular '
+                'alterado; militar já com outro comissionamento aberto; '
+                'período em conflito ou que deixa missões de fora; '
+                'fechamento sem atender às regras'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Comissionamento não encontrado na organização',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Alteração financeira em comissionamento fechado; dados '
+                'mudaram durante a reabertura (repita)'
+            ),
+        },
+    },
 )
 async def update_cmto(
     comiss_id: int,
@@ -637,6 +712,14 @@ async def update_cmto(
     active_org: ActiveOrg,
     comiss: ComissSchema,
 ):
+    """Atualiza um comissionamento da organização ativa.
+
+    Exige a permissão `cegep.comiss.update`. Envie o objeto completo; o titular
+    não muda. Fechado que continua fechado não aceita mudança em datas,
+    quantidades, valores nem dias. Passar a `fechado` valida as regras de
+    fechamento; reabrir recalcula os custos das missões que deixam de estar
+    congeladas e avisa em `message` as que ficaram sem valor vigente.
+    """
     db_comiss = await session.scalar(
         select(Comissionamento).where(
             Comissionamento.id == comiss_id,

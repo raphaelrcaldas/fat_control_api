@@ -482,13 +482,13 @@ class ComissFactory(factory.Factory):
     uae = '11gt'
 
     data_ab = factory.LazyFunction(datetime.date.today)
-    qtd_aj_ab = 30.0
+    qtd_aj_ab = 1.5
     valor_aj_ab = 5000.00
 
     data_fc = factory.LazyAttribute(
         lambda obj: obj.data_ab + datetime.timedelta(days=90)
     )
-    qtd_aj_fc = 30.0
+    qtd_aj_fc = 1.5
     valor_aj_fc = 5000.00
 
     dias_cumprir = 60

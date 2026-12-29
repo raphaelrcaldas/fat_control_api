@@ -304,3 +304,23 @@ async def test_get_comiss_by_id_without_token(client, session, users):
     response = await client.get(f'/cegep/comiss/{comiss.id}')
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_read_comiss_legado_fora_do_contrato_de_escrita(
+    client, session, token, users
+):
+    """Registro antigo (quantidade 3, documento vazio) segue legível."""
+    user, _ = users
+    comiss = ComissFactory(user_id=user.id, qtd_aj_ab=3.0, doc_prop='')
+    session.add(comiss)
+    await session.commit()
+    headers = {'Authorization': f'Bearer {token}'}
+
+    lista = await client.get('/cegep/comiss/', headers=headers)
+    detalhe = await client.get(f'/cegep/comiss/{comiss.id}', headers=headers)
+
+    assert lista.status_code == HTTPStatus.OK, lista.text
+    assert detalhe.status_code == HTTPStatus.OK, detalhe.text
+    for item in (lista.json()['data'][0], detalhe.json()['data']):
+        assert item['qtd_aj_ab'] == 3.0
+        assert not item['doc_prop']

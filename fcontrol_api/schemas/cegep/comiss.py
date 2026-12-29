@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -25,6 +25,13 @@ ComissOrderBy = Literal[
     'computado',
     'restante',
 ]
+
+#: Quantidade de ajuda de custo: lista fechada do domínio, comum à escrita
+#: do comissionamento e às propostas (zero reprova).
+QtdAjuda = Literal[0.5, 1, 1.5, 2]
+
+# O mínimo vale sobre o texto já limpo pelo `TextoLivre`.
+DocObrigatorio = Annotated[TextoLivre, Field(min_length=1)]
 
 
 class ComissReadSchema(BaseModel):
@@ -53,11 +60,57 @@ class ComissReadSchema(BaseModel):
 class ComissSchema(ComissReadSchema):
     """Contrato de escrita; registros legados usam ComissReadSchema."""
 
-    qtd_aj_ab: float = Field(ge=0, allow_inf_nan=False)
-    valor_aj_ab: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
-    qtd_aj_fc: float = Field(ge=0, allow_inf_nan=False)
-    valor_aj_fc: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
-    dias_cumprir: int | None = Field(default=None, ge=0)
+    id: Optional[int] = Field(
+        default=None,
+        description=(
+            'Ignorado na criação; na atualização, se enviado, deve ser o '
+            'mesmo da URL'
+        ),
+    )
+    user_id: int = Field(description='Militar titular; não muda depois')
+    status: Literal['aberto', 'fechado'] = Field(
+        description=(
+            '`aberto`: em andamento (um por militar); `fechado`: encerrado, '
+            'com o financeiro congelado'
+        )
+    )
+    dep: bool = Field(default=False, description='Militar com dependente')
+
+    data_ab: date = Field(description='Data de abertura (AAAA-MM-DD)')
+    qtd_aj_ab: QtdAjuda = Field(
+        description='Quantidade de ajudas de custo na abertura'
+    )
+    valor_aj_ab: Decimal = Field(
+        ge=0,
+        max_digits=14,
+        decimal_places=2,
+        description='Valor da ajuda de custo na abertura, em reais',
+    )
+    data_fc: date = Field(
+        description='Data de fechamento (AAAA-MM-DD), não anterior à abertura'
+    )
+    qtd_aj_fc: QtdAjuda = Field(
+        description='Quantidade de ajudas de custo no fechamento'
+    )
+    valor_aj_fc: Decimal = Field(
+        ge=0,
+        max_digits=14,
+        decimal_places=2,
+        description='Valor da ajuda de custo no fechamento, em reais',
+    )
+    dias_cumprir: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            'Dias a cumprir; nulo ou 0 = comissionamento medido por valor'
+        ),
+    )
+
+    doc_prop: DocObrigatorio = Field(description='Documento da proposta')
+    doc_aut: DocObrigatorio = Field(description='Documento da autorização')
+    doc_enc: TextoLivre | None = Field(
+        default=None, description='Documento de encerramento'
+    )
 
     @model_validator(mode='after')
     def validar_periodo(self):

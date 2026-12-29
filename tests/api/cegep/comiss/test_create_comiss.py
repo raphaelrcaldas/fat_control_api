@@ -31,10 +31,10 @@ async def comiss_data(users):
         'status': 'aberto',
         'dep': False,
         'data_ab': today.isoformat(),
-        'qtd_aj_ab': 30.0,
+        'qtd_aj_ab': 1.5,
         'valor_aj_ab': 5000.00,
         'data_fc': (today + timedelta(days=90)).isoformat(),
-        'qtd_aj_fc': 30.0,
+        'qtd_aj_fc': 1.5,
         'valor_aj_fc': 5000.00,
         'dias_cumprir': 60,
         'doc_prop': 'PROP-0001/2025',
@@ -161,10 +161,10 @@ async def test_create_comiss_missing_required_field(client, token, users):
         'user_id': user.id,
         'status': 'aberto',
         'data_ab': date.today().isoformat(),
-        'qtd_aj_ab': 30.0,
+        'qtd_aj_ab': 1.5,
         'valor_aj_ab': 5000.00,
         'data_fc': (date.today() + timedelta(days=90)).isoformat(),
-        'qtd_aj_fc': 30.0,
+        'qtd_aj_fc': 1.5,
         'valor_aj_fc': 5000.00,
         'dias_cumprir': 60,
         'doc_prop': 'PROP-0001/2025',
@@ -178,3 +178,61 @@ async def test_create_comiss_missing_required_field(client, token, users):
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+@pytest.mark.parametrize('status', ['aberto', 'fechado'])
+async def test_create_comiss_militar_inexistente(
+    client, token, comiss_data, status
+):
+    """Militar inexistente dá 404, inclusive na criação já fechada."""
+    response = await client.post(
+        '/cegep/comiss/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={**comiss_data, 'user_id': 999_999, 'status': status},
+    )
+
+    assert response.status_code == HTTPStatus.NOT_FOUND, response.text
+    assert response.json()['message'] == 'Militar não encontrado'
+
+
+@pytest.mark.parametrize('qtd', [0.5, 1.0, 1.5, 2.0])
+async def test_create_comiss_qtd_ajuda_permitida(
+    client, token, comiss_data, qtd
+):
+    response = await client.post(
+        '/cegep/comiss/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={**comiss_data, 'qtd_aj_ab': qtd, 'qtd_aj_fc': qtd},
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.text
+
+
+@pytest.mark.parametrize('qtd', [0, 1.3, 2.5, -0.5, 'NaN', 'Infinity'])
+@pytest.mark.parametrize('campo', ['qtd_aj_ab', 'qtd_aj_fc'])
+async def test_create_comiss_qtd_ajuda_recusada(
+    client, token, comiss_data, campo, qtd
+):
+    response = await client.post(
+        '/cegep/comiss/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={**comiss_data, campo: qtd},
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert '0.5, 1, 1.5 or 2' in response.json()['errors'][f'body.{campo}']
+
+
+@pytest.mark.parametrize('valor', ['', '   ', '\u200b \x00'])
+@pytest.mark.parametrize('campo', ['doc_prop', 'doc_aut'])
+async def test_create_comiss_documento_vazio(
+    client, token, comiss_data, campo, valor
+):
+    response = await client.post(
+        '/cegep/comiss/',
+        headers={'Authorization': f'Bearer {token}'},
+        json={**comiss_data, campo: valor},
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert f'body.{campo}' in response.json()['errors']
