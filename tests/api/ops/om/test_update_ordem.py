@@ -855,3 +855,34 @@ async def test_update_funcao_nao_operada_pela_unidade_400(
     )
     assert resp.status_code == HTTPStatus.BAD_REQUEST
     assert 'xx' in resp.json()['message']
+
+
+async def test_update_responde_com_tripulacao_e_etapas_novas(
+    client, session, users, token
+):
+    """A resposta do PUT traz o que foi gravado, não o que havia antes."""
+    user, other = users
+    ordem = OrdemMissaoFactory(
+        created_by=user.id, status='rascunho', esf_aer=90
+    )
+    antigo, novo = (TripFactory(user_id=u.id) for u in (user, other))
+    session.add_all([ordem, antigo, novo])
+    await session.commit()
+    headers = {'Authorization': f'Bearer {token}'}
+
+    for trip, dest in ((antigo, 'SBBR'), (novo, 'SBSP')):
+        response = await client.put(
+            f'{BASE_URL}/{ordem.id}',
+            headers=headers,
+            json={
+                'tripulacao': {'pil': [trip.id]},
+                'etapas': [_make_etapa(dest=dest)],
+            },
+        )
+
+        assert response.status_code == HTTPStatus.OK
+        data = response.json()['data']
+        assert (
+            [t['tripulante_id'] for t in data['tripulacao']],
+            [e['dest'] for e in data['etapas']],
+        ) == ([trip.id], [dest])

@@ -969,7 +969,8 @@ async def update_ordem(
 
     await session.commit()
 
-    # Recarregar a ordem com todos os relacionamentos (incluindo aninhados)
+    # Recarregar com todos os relacionamentos. `populate_existing`: a sessão
+    # não expira no commit e devolveria as etapas e a tripulação de antes.
     ordem_atualizada = await session.scalar(
         select(OrdemMissao)
         .where(OrdemMissao.id == id)
@@ -978,6 +979,7 @@ async def update_ordem(
                 OrdemTripulacao.tripulante
             )
         )
+        .execution_options(populate_existing=True)
     )
 
     return success_response(
