@@ -17,7 +17,11 @@ from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User, UserPromo
 from fcontrol_api.schemas.logs import UserActionLogOut
-from fcontrol_api.schemas.response import ApiPaginatedResponse, ApiResponse
+from fcontrol_api.schemas.response import (
+    ApiErrorResponse,
+    ApiPaginatedResponse,
+    ApiResponse,
+)
 from fcontrol_api.schemas.users import (
     PwdSchema,
     UserExport,
@@ -43,6 +47,7 @@ from fcontrol_api.services.auth import get_user_roles, list_user_orgs
 from fcontrol_api.services.logs import log_user_action
 from fcontrol_api.services.users import (
     check_user_conflicts,
+    sincronizar_ult_promo,
     validate_promo_hierarchy,
 )
 from fcontrol_api.settings import Settings
@@ -57,8 +62,8 @@ router = APIRouter(prefix='/users', tags=['users'])
 FUSO_LOCAL = ZoneInfo('America/Sao_Paulo')
 
 
-def _ensure_promo_nao_futura(data: date | None) -> None:
-    if data and data > datetime.now(FUSO_LOCAL).date():
+def _ensure_promo_nao_futura(data: date) -> None:
+    if data > datetime.now(FUSO_LOCAL).date():
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='A data da promoção não pode ser futura',
@@ -206,6 +211,14 @@ async def reset_pwd(
     summary='Criar usuário',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[UserPublic],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'SARAM, ID FAB, CPF, Zimbra ou e-mail pessoal já registrado'
+            ),
+        },
+    },
 )
 async def create_user(
     payload: UserSchema,
@@ -213,8 +226,11 @@ async def create_user(
     active_org: ActiveOrg,
     user: Annotated[User, Depends(permission_checker('users', 'create'))],
 ):
-    _ensure_promo_nao_futura(payload.ult_promo)
+    """Cadastra um militar na organização ativa, já ativo e com a senha padrão.
 
+    Exige `users.create`. A data da última promoção não é aceita aqui: nasce
+    vazia e passa a vir do histórico de promoções.
+    """
     # Verifica conflitos de unicidade
     await check_user_conflicts(
         session,
@@ -233,7 +249,8 @@ async def create_user(
         esp=payload.esp,
         nome_guerra=payload.nome_guerra,
         nome_completo=payload.nome_completo,
-        ult_promo=payload.ult_promo,
+        # Não vem do payload: só o histórico de promoções a preenche.
+        ult_promo=None,
         id_fab=payload.id_fab,
         saram=payload.saram,
         cpf=payload.cpf,
@@ -457,6 +474,19 @@ async def get_user(
     '/{user_id}',
     summary='Atualizar usuário',
     response_model=ApiResponse[UserFull],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'SARAM, ID FAB, CPF, Zimbra ou e-mail pessoal já registrado; '
+                'tentativa de desativar o próprio usuário'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Usuário inexistente ou de outra organização',
+        },
+    },
 )
 async def update_user(
     user_id: int,
@@ -466,6 +496,13 @@ async def update_user(
     active_org: ActiveOrgOptional,
     user: CurrentUser,
 ):
+    """Atualiza só os campos enviados do cadastro de um militar.
+
+    Exige `users.update` ou ser o próprio militar. `ult_promo` é ignorada:
+    vem do histórico de promoções. Desativar o usuário desativa também os
+    vínculos de tripulante dele em todas as unidades; reativar não os
+    devolve. A mudança fica registrada no histórico do cadastro.
+    """
     db_user = await session.scalar(select(User).where(User.id == user_id))
 
     if not db_user:
@@ -492,8 +529,6 @@ async def update_user(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Não é possível desativar o próprio usuário',
         )
-
-    _ensure_promo_nao_futura(patch.get('ult_promo'))
 
     # Verifica conflitos apenas para os campos presentes na atualização
     conflict_keys = {
@@ -695,6 +730,20 @@ async def list_user_promos(
     summary='Registrar promoção de um usuário',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[UserPromoPublic],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Data futura ou já usada em outra promoção; graduação '
+                'inválida, já registrada ou fora da ordem crescente do '
+                'histórico'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Usuário inexistente ou de outra organização',
+        },
+    },
 )
 async def create_user_promo(
     user_id: int,
@@ -703,7 +752,20 @@ async def create_user_promo(
     active_org: ActiveOrgOptional,
     user: Annotated[User, Depends(permission_checker('users', 'update'))],
 ):
-    db_user = await session.scalar(select(User).where(User.id == user_id))
+    """Registra uma promoção no histórico de carreira de um militar.
+
+    Exige `users.update`. Aceita lançamento retroativo. Efeito colateral: a
+    data da última promoção do cadastro passa a ser a mais recente do
+    histórico. O posto atual não muda; atualize-o no cadastro.
+    """
+    # Trava antes de ler o histórico: serializa lançamentos e exclusões do
+    # mesmo militar, que gravam `ult_promo`.
+    db_user = await session.scalar(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
     if not db_user:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND, detail='Usuário não encontrado'
@@ -724,6 +786,7 @@ async def create_user_promo(
     )
     session.add(db_promo)
     await session.flush()
+    await sincronizar_ult_promo(session, db_user, user.id)
 
     await log_user_action(
         session=session,
@@ -752,6 +815,14 @@ async def create_user_promo(
     '/{user_id}/promocoes/{promo_id}',
     summary='Excluir promoção de um usuário',
     response_model=ApiResponse[None],
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Usuário ou promoção inexistente, ou de outra organização'
+            ),
+        },
+    },
 )
 async def delete_user_promo(
     user_id: int,
@@ -760,7 +831,20 @@ async def delete_user_promo(
     active_org: ActiveOrgOptional,
     user: Annotated[User, Depends(permission_checker('users', 'update'))],
 ):
-    db_user = await session.scalar(select(User).where(User.id == user_id))
+    """Exclui em definitivo uma promoção do histórico de um militar.
+
+    Exige `users.update`. Efeito colateral: a data da última promoção do
+    cadastro passa a ser a mais recente que restar, ou fica vazia. O posto
+    atual não muda.
+    """
+    # Trava antes de ler o histórico: serializa lançamentos e exclusões do
+    # mesmo militar, que gravam `ult_promo`.
+    db_user = await session.scalar(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
     if not db_user:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND, detail='Usuário não encontrado'
@@ -794,6 +878,8 @@ async def delete_user_promo(
     )
 
     await session.delete(db_promo)
+    await session.flush()
+    await sincronizar_ult_promo(session, db_user, user.id)
     await session.commit()
 
     return success_response(message='Promoção removida com sucesso')

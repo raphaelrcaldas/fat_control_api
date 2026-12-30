@@ -31,7 +31,6 @@ async def test_create_user_success(
         'id_fab': '123456',
         'saram': '9876545',  # SARAM válido com DV correto
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -63,10 +62,10 @@ async def test_create_user_success(
     assert db_user.first_login is True
 
 
-async def test_create_user_ult_promo_futura(
+async def test_create_user_ignora_ult_promo(
     client, session, user_with_create_permission, make_org_token
 ):
-    """A última promoção não pode ser futura."""
+    """A data vem do histórico de promoções, nunca do cadastro."""
     token = await make_org_token(user_with_create_permission)
 
     response = await client.post(
@@ -76,14 +75,13 @@ async def test_create_user_ult_promo_futura(
             'p_g': '2s',
             'nome_guerra': 'novo_usuario',
             'saram': '9876545',
-            'ult_promo': '2999-01-01',
+            'ult_promo': '2020-01-15',
         },
     )
 
-    assert response.status_code == HTTPStatus.BAD_REQUEST
-    assert not await session.scalar(
-        select(User).where(User.saram == '9876545')
-    )
+    assert response.status_code == HTTPStatus.CREATED
+    db_user = await session.scalar(select(User).where(User.saram == '9876545'))
+    assert db_user.ult_promo is None
 
 
 async def test_create_user_apenas_obrigatorios(
@@ -110,7 +108,6 @@ async def test_create_user_apenas_obrigatorios(
         'email_fab': None,
         'nasc': '',
         'data_praca': '',
-        'ult_promo': '',
         'ant_rel': None,
     }
 
@@ -183,7 +180,6 @@ async def test_create_user_without_permission_fails(
         'id_fab': '123456',
         'saram': '9876545',  # SARAM válido com DV correto
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -219,7 +215,6 @@ async def test_create_user_duplicate_saram_fails(
         'id_fab': '123456',
         'saram': existing_user.saram,  # Saram duplicado
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -258,7 +253,6 @@ async def test_create_user_duplicate_cpf_fails(
         'id_fab': '123457',
         'saram': '9876545',  # SARAM válido com DV correto
         'cpf': existing_user.cpf,  # CPF duplicado
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -297,7 +291,6 @@ async def test_create_user_duplicate_id_fab_fails(
         'id_fab': existing_user.id_fab,
         'saram': '9876545',
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -336,7 +329,6 @@ async def test_create_user_duplicate_zimbra_fails(
         'id_fab': '123457',
         'saram': '9876545',
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.mil.br',
@@ -375,7 +367,6 @@ async def test_create_user_duplicate_email_pess_fails(
         'id_fab': '123457',
         'saram': '9876545',
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': existing_user.email_pess,
@@ -409,7 +400,6 @@ async def test_create_user_without_token_fails(client):
         'id_fab': '123456',
         'saram': '9876545',
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -441,7 +431,6 @@ async def test_create_user_with_invalid_data_fails(
         'id_fab': '123456',
         'saram': '123',  # Inválido (muito curto)
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',
@@ -477,7 +466,6 @@ async def test_create_user_with_invalid_saram_dv_fails(
         'id_fab': '123456',
         'saram': '9876543',  # DV incorreto (correto seria 9876545)
         'cpf': '52998224725',
-        'ult_promo': '2020-01-15',
         'nasc': '1990-05-20',
         'data_praca': '2015-03-10',
         'email_pess': 'novo@email.com',

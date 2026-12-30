@@ -22,6 +22,11 @@ from fcontrol_api.utils.validators import (
     validar_zimbra,
 )
 
+ULT_PROMO_DESC = (
+    'Data da última promoção, somente leitura: a mais recente do histórico '
+    'de promoções. Sem histórico, é a data do cadastro antigo ou vazia'
+)
+
 
 class UserSchema(BaseModel):
     """Payload de cadastro do militar.
@@ -45,7 +50,6 @@ class UserSchema(BaseModel):
     id_fab: str | None = Field(default=None, min_length=6, max_length=6)
     cpf: str | None = None
     telefone: str | None = None
-    ult_promo: date | None = None
     nasc: date | None = None
     data_praca: date | None = None
     email_pess: EmailStr | None = None
@@ -59,7 +63,6 @@ class UserSchema(BaseModel):
         'id_fab',
         'cpf',
         'telefone',
-        'ult_promo',
         'nasc',
         'data_praca',
         'email_pess',
@@ -174,8 +177,10 @@ class UserUpdate(UserSchema):
 class UserPromoCreate(BaseModel):
     """Lançamento de uma promoção no histórico de carreira."""
 
-    p_g: PostoGradEnum
-    data_promo: date
+    p_g: PostoGradEnum = Field(description='Posto ou graduação alcançado')
+    data_promo: date = Field(
+        description='Data da promoção; até hoje, no horário de Brasília'
+    )
 
 
 class UserPromoPublic(BaseModel):
@@ -197,6 +202,7 @@ class UserFull(UserSchema):
     # Idem `active`: não entra no cadastro (nasce ativo), mas é exibido e
     # editável via UserUpdate.
     active: bool
+    ult_promo: date | None = Field(default=None, description=ULT_PROMO_DESC)
 
     @computed_field
     @property
@@ -218,7 +224,7 @@ class UserPublic(BaseModel):
     active: bool
     unidade: str
     telefone: str | None = None
-    ult_promo: date | None = None
+    ult_promo: date | None = Field(default=None, description=ULT_PROMO_DESC)
     ant_rel: int | None = None
     promocoes: list[UserPromoPublic] = []
     model_config = ConfigDict(from_attributes=True)

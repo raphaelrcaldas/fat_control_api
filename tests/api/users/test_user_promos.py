@@ -13,14 +13,23 @@ data aumenta (ant deve diminuir).
 Antiguidades usadas (do seed posto_grad): 3s=14, 2s=13, 1s=12.
 """
 
+import asyncio
+import json
 from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from fcontrol_api.models.shared.users import UserPromo
+from fcontrol_api.models.security.logs import UserActionLog
+from fcontrol_api.models.shared.users import User, UserPromo
+from fcontrol_api.routers.users import create_user_promo, delete_user_promo
+from fcontrol_api.schemas.users import UserPromoCreate
+from tests.concorrencia import aguardar_lock, encerrar, pid
+from tests.factories import UserFactory
 
 pytestmark = pytest.mark.anyio
 
@@ -404,3 +413,207 @@ async def test_delete_promo_without_token(client, session, users):
     )
 
     assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+
+# --------------------------------------------------------------------------
+# User.ult_promo acompanha o histórico
+# --------------------------------------------------------------------------
+
+
+async def test_ult_promo_acompanha_o_historico(
+    client, session, users, user_with_update_permission, make_org_token
+):
+    """Vale sempre a data mais recente, em qualquer ordem de lançamento e
+    exclusão; sem histórico fica vazia. O posto atual não muda."""
+    _, other_user = users
+    p_g = other_user.p_g
+    token = await make_org_token(user_with_update_permission)
+    base = f'/users/{other_user.id}/promocoes'
+    headers = {'Authorization': f'Bearer {token}'}
+    ids = {}
+
+    for posto, data_promo, esperado in (
+        ('2s', '2020-01-01', date(2020, 1, 1)),
+        ('3s', '2018-01-01', date(2020, 1, 1)),  # retroativa
+        ('1s', '2022-01-01', date(2022, 1, 1)),
+    ):
+        response = await client.post(
+            base,
+            headers=headers,
+            json={'p_g': posto, 'data_promo': data_promo},
+        )
+        assert response.status_code == HTTPStatus.CREATED
+        ids[posto] = response.json()['data']['id']
+        await session.refresh(other_user)
+        assert other_user.ult_promo == esperado
+
+    for posto, esperado in (
+        ('1s', date(2020, 1, 1)),
+        ('3s', date(2020, 1, 1)),
+        ('2s', None),
+    ):
+        response = await client.delete(f'{base}/{ids[posto]}', headers=headers)
+        assert response.status_code == HTTPStatus.OK
+        await session.refresh(other_user)
+        assert other_user.ult_promo == esperado
+
+    assert other_user.p_g == p_g
+
+
+async def test_promo_recusada_nao_altera_ult_promo(
+    client, session, users, user_with_update_permission, make_org_token
+):
+    """Quem não tem histórico conserva a data antiga até o 1º lançamento."""
+    _, other_user = users
+    antes = other_user.ult_promo
+    token = await make_org_token(user_with_update_permission)
+
+    response = await client.post(
+        f'/users/{other_user.id}/promocoes',
+        headers={'Authorization': f'Bearer {token}'},
+        json={'p_g': '2s', 'data_promo': '2999-01-01'},
+    )
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    await session.refresh(other_user)
+    assert other_user.ult_promo == antes
+
+
+async def test_troca_de_ult_promo_fica_no_historico_do_cadastro(
+    client, session, users, user_with_update_permission, make_org_token
+):
+    """Audita a data substituída; lançamento que não a muda não gera log."""
+    _, other_user = users
+    antes = other_user.ult_promo.isoformat()
+    token = await make_org_token(user_with_update_permission)
+
+    for p_g, data_promo in (('2s', '2020-01-01'), ('3s', '2005-01-01')):
+        response = await client.post(
+            f'/users/{other_user.id}/promocoes',
+            headers={'Authorization': f'Bearer {token}'},
+            json={'p_g': p_g, 'data_promo': data_promo},
+        )
+        assert response.status_code == HTTPStatus.CREATED
+
+    logs = await session.scalars(
+        select(UserActionLog).where(
+            UserActionLog.resource == 'users',
+            UserActionLog.resource_id == other_user.id,
+        )
+    )
+    (log,) = logs.all()
+    assert log.user_id == user_with_update_permission.id
+    assert json.loads(log.before) == {'ult_promo': antes}
+    assert json.loads(log.after) == {'ult_promo': '2020-01-01'}
+
+
+async def test_promo_de_militar_de_outra_org_404(
+    client, session, user_with_update_permission, make_org_token
+):
+    """Lançar e excluir são escopados à org ativa, sem tocar o cadastro."""
+    alheio = UserFactory(unidade='1gt', ult_promo=date(2015, 1, 1))
+    session.add(alheio)
+    await session.commit()
+    promo = await _add_promo(session, alheio.id, '2s', date(2020, 1, 1))
+    token = await make_org_token(user_with_update_permission)
+    base = f'/users/{alheio.id}/promocoes'
+    headers = {'Authorization': f'Bearer {token}'}
+
+    criar = await client.post(
+        base, headers=headers, json={'p_g': '1s', 'data_promo': '2022-01-01'}
+    )
+    excluir = await client.delete(f'{base}/{promo.id}', headers=headers)
+
+    assert criar.status_code == HTTPStatus.NOT_FOUND
+    assert excluir.status_code == HTTPStatus.NOT_FOUND
+    ids = await session.scalars(
+        select(UserPromo.id).where(UserPromo.user_id == alheio.id)
+    )
+    assert ids.all() == [promo.id]
+    await session.refresh(alheio)
+    assert alheio.ult_promo == date(2015, 1, 1)
+
+
+@pytest.fixture
+async def militar_confirmado(session):
+    """Militar com 2s em 2020 e 1s em 2022, visível a outras conexões."""
+    engine = session.bind.engine
+    async with AsyncSession(engine, expire_on_commit=False) as setup:
+        user = UserFactory(unidade='11gt', ult_promo=date(2022, 1, 1))
+        setup.add(user)
+        await setup.flush()
+        promos = [
+            UserPromo(user_id=user.id, p_g=p_g, data_promo=data_promo)
+            for p_g, data_promo in (
+                ('2s', date(2020, 1, 1)),
+                ('1s', date(2022, 1, 1)),
+            )
+        ]
+        setup.add_all(promos)
+        await setup.commit()
+    yield engine, user, [p.id for p in promos]
+    async with AsyncSession(engine) as limpeza:
+        await limpeza.execute(
+            delete(UserActionLog).where(UserActionLog.user_id == user.id)
+        )
+        await limpeza.execute(delete(User).where(User.id == user.id))
+        await limpeza.commit()
+
+
+@pytest.mark.parametrize('operacao', ['lancar', 'excluir'])
+async def test_historico_do_mesmo_militar_e_serializado(
+    militar_confirmado, operacao
+):
+    """Com A excluindo 1s/2022 sem confirmar, B espera A e só então lê o
+    histórico; a data final corresponde ao que restou."""
+    engine, user, (id_2s, id_1s) = militar_confirmado
+    async with (
+        AsyncSession(engine, expire_on_commit=False) as a,
+        AsyncSession(engine, expire_on_commit=False) as b,
+        AsyncSession(engine) as observer,
+    ):
+        militar = await a.scalar(
+            select(User)
+            .where(User.id == user.id)
+            .with_for_update(key_share=True)
+        )
+        await a.execute(delete(UserPromo).where(UserPromo.id == id_1s))
+        militar.ult_promo = date(2020, 1, 1)
+        await a.flush()
+        bloqueador, esperando = await pid(a), await pid(b)
+        comum = {
+            'user_id': user.id,
+            'session': b,
+            'active_org': '11gt',
+            'user': user,
+        }
+        if operacao == 'lancar':
+            escrita = create_user_promo(
+                payload=UserPromoCreate(p_g='1s', data_promo=date(2021, 1, 1)),
+                **comum,
+            )
+            esperado = date(2021, 1, 1)
+        else:
+            escrita = delete_user_promo(promo_id=id_2s, **comum)
+            esperado = None
+        tasks = [asyncio.create_task(escrita)]
+        try:
+            try:
+                assert await aguardar_lock(
+                    observer,
+                    tasks[0],
+                    pid=esperando,
+                    bloqueador=bloqueador,
+                    tabela='users',
+                )
+            finally:
+                await a.commit()
+            await tasks[0]
+        finally:
+            await encerrar(tasks)
+
+    async with AsyncSession(engine) as check:
+        final = await check.scalar(
+            select(User.ult_promo).where(User.id == user.id)
+        )
+    assert final == esperado

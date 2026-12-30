@@ -2,13 +2,14 @@ from datetime import date
 from http import HTTPStatus
 
 from fastapi import HTTPException
-from sqlalchemy import inspect
+from sqlalchemy import func, inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from fcontrol_api.enums.posto_grad import PostoGradEnum
 from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.users import User, UserPromo
+from fcontrol_api.services.logs import log_user_action
 
 
 def get_campos_pendentes(obj: object) -> list[str]:
@@ -108,6 +109,36 @@ async def check_user_conflicts(
                 status_code=HTTPStatus.BAD_REQUEST,
                 detail='Email pessoal já registrado',
             )
+
+
+async def sincronizar_ult_promo(
+    session: AsyncSession, user: User, autor_id: int
+) -> None:
+    """
+    Grava em `User.ult_promo` a data da promoção mais recente do histórico,
+    ou NULL se ele ficou vazio, e audita a troca no cadastro.
+
+    Chamar com a linha do militar travada e após o flush da mudança no
+    histórico; sem commit.
+    """
+    antes = user.ult_promo
+    depois = await session.scalar(
+        select(func.max(UserPromo.data_promo)).where(
+            UserPromo.user_id == user.id
+        )
+    )
+    if depois == antes:
+        return
+    user.ult_promo = depois
+    await log_user_action(
+        session=session,
+        user_id=autor_id,
+        action='patch',
+        resource='users',
+        resource_id=user.id,
+        before={'ult_promo': antes.isoformat() if antes else None},
+        after={'ult_promo': depois.isoformat() if depois else None},
+    )
 
 
 async def validate_promo_hierarchy(

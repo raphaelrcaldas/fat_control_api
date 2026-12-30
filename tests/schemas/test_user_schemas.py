@@ -23,7 +23,6 @@ VALID_USER_DATA = {
     'id_fab': '123456',
     'saram': '9876545',  # SARAM valido com DV correto
     'cpf': '52998224725',  # CPF valido
-    'ult_promo': '2020-01-15',
     'nasc': '1990-05-20',
     'data_praca': '2010-03-01',
     'email_pess': 'fulano@email.com',
@@ -220,7 +219,7 @@ class TestUserSchemaCamposOpcionais:
 
     @pytest.mark.parametrize(
         'campo',
-        ['cpf', 'nasc', 'data_praca', 'ult_promo', 'ant_rel', 'quadro'],
+        ['cpf', 'nasc', 'data_praca', 'ant_rel', 'quadro'],
     )
     def test_campo_opcional_vazio_vira_none(self, campo):
         """String vazia (input em branco do form) equivale a NULL."""
@@ -230,7 +229,7 @@ class TestUserSchemaCamposOpcionais:
 
     @pytest.mark.parametrize(
         'campo',
-        ['cpf', 'nasc', 'data_praca', 'ult_promo', 'ant_rel', 'telefone'],
+        ['cpf', 'nasc', 'data_praca', 'ant_rel', 'telefone'],
     )
     def test_campo_opcional_none_aceito(self, campo):
         """None explicito deve ser aceito em qualquer campo opcional."""
@@ -347,9 +346,7 @@ class TestUserUpdateCamposOpcionais:
         update = UserUpdate()
         assert update.model_dump(exclude_unset=True) == {}
 
-    @pytest.mark.parametrize(
-        'campo', ['cpf', 'nasc', 'data_praca', 'ult_promo', 'ant_rel']
-    )
+    @pytest.mark.parametrize('campo', ['cpf', 'nasc', 'data_praca', 'ant_rel'])
     def test_campo_vazio_limpa(self, campo):
         """String vazia no PATCH grava NULL, sem erro de tipo."""
         update = UserUpdate(**{campo: ''})
