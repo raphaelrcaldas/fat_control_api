@@ -11,7 +11,13 @@ class MetricasAnuais(BaseModel):
     noturno: int = 0
     nvg: int = 0
     sem_regime: int = 0
-    pousos: int = 0
+    pousos: int = Field(
+        default=0,
+        description=(
+            'Pousos creditados à pessoa: soma dos pousos das etapas em que '
+            'ela ocupou 1P, IN ou AL; as demais somam 0.'
+        ),
+    )
     etapas: int = 0
     ultimo_voo: date | None = None
 

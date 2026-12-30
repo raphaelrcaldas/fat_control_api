@@ -33,7 +33,12 @@ class EtapaMensal(BaseModel):
     noturno: int
     nvg: int
     sem_regime: int
-    pousos: int
+    pousos: int = Field(
+        description=(
+            'Pousos creditados à pessoa: os da etapa se ela ocupou 1P, IN ou '
+            'AL; senão 0. Pode diferir do total da etapa.'
+        )
+    )
     funcoes: list[FuncaoEtapaMensal] = Field(default_factory=list)
 
 

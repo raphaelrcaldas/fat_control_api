@@ -91,6 +91,8 @@ async def etapa(
     regimes=(),
     data=None,
     anv=None,
+    bordo='AC',
+    pousos=None,
 ):
     missao = Missao(
         titulo='104',
@@ -109,7 +111,7 @@ async def etapa(
         dep=time(10),
         arr=time(12),
         anv=anv or ('9970' if sim else '2870'),
-        pousos=2 if not sim else 0,
+        pousos=(0 if sim else 2) if pousos is None else pousos,
         tow=None,
         pax=None,
         carga=None,
@@ -127,7 +129,7 @@ async def etapa(
                 etapa_id=voo.id,
                 trip_id=trip_id,
                 func=func,
-                func_bordo='AC',
+                func_bordo=bordo,
             )
         )
     esf_id, tipo_id = refs
@@ -142,6 +144,7 @@ async def etapa(
             )
         )
     await session.flush()
+    return voo.id
 
 
 async def cadastrar(session, user_id, data_cadastro, *linhas):
@@ -246,6 +249,7 @@ async def test_multiplas_ois_e_funcoes_nao_multiplicam_total(
         refs,
         trip.id,
         funcoes=('lm', 'lm', 'ml'),
+        bordo='1P',
         regimes=(('d', 60), ('n', 30), ('v', 30)),
     )
     await session.commit()
@@ -702,6 +706,7 @@ async def test_cadastro_no_ano_corta_etapas_e_soma_horas_no_ano(
         trip.id,
         data=date(ANO, 7, 1),
         regimes=(('d', 60),),
+        bordo='1P',
     )
     await session.commit()
 
@@ -1006,9 +1011,9 @@ async def test_duas_funcoes_e_dois_vinculos_na_mesma_etapa(
 ):
     """O total conta a etapa uma vez; `por_funcao`, uma vez por função."""
     _, trip = trip_user
-    await etapa(session, refs, trip.id, funcoes=('lm',))
+    # Só este vínculo ocupa posição que credita pouso.
+    etapa_id = await etapa(session, refs, trip.id, funcoes=('lm',), bordo='1P')
     # A mesma etapa pelo vínculo da '1gt' (só montável direto no banco).
-    etapa_id = await session.scalar(select(Etapa.id))
     session.add_all([
         TripEtapa(
             etapa_id=etapa_id, trip_id=vinculo_1gt, func='ml', func_bordo='AC'
@@ -1048,3 +1053,118 @@ async def test_ultimo_voo_do_cadastro_mais_recente_que_as_etapas(
     assert data['aeronaves']['total']['ultimo_voo'] == f'{ANO}-06-20'
     assert data['aeronaves']['total']['tvoo'] == 600
     assert data['por_projeto'][0]['ultimo_voo'] == f'{ANO}-06-20'
+
+
+@pytest.mark.parametrize('sim', [False, True])
+@pytest.mark.parametrize(
+    ('func', 'bordo', 'pousos'),
+    [
+        ('pil', '1P', 3),
+        ('pil', 'IN', 3),
+        ('pil', 'AL', 3),
+        ('pil', '2P', 0),
+        ('pil', 'O3', 0),
+        ('oe', 'O3', 0),
+        ('mc', 'IC', 0),
+        ('lm', 'AC', 0),
+    ],
+)
+async def test_pousos_so_para_1p_in_e_al(
+    client, session, trip_user, trip_token, refs, sim, func, bordo, pousos
+):
+    _, trip = trip_user
+    await etapa(
+        session,
+        refs,
+        trip.id,
+        sim=sim,
+        funcoes=(func,),
+        bordo=bordo,
+        pousos=3,
+    )
+    await session.commit()
+
+    data = await relatorio(client, trip.id, trip_token)
+    resumo = data['simuladores' if sim else 'aeronaves']
+    for row in [
+        resumo['total'],
+        *resumo['por_funcao'],
+        *resumo['por_aeronave_funcao'],
+    ]:
+        assert (row['pousos'], row['etapas'], row['tvoo']) == (pousos, 1, 120)
+
+
+@pytest.mark.parametrize('bordo_1gt', ['1P', 'IN', 'AL'])
+async def test_pouso_creditado_por_um_so_dos_vinculos(
+    client, session, trip_user, trip_token, refs, vinculo_1gt, bordo_1gt
+):
+    """Uma posição que credita basta, por qualquer vínculo; a etapa e os
+    pousos contam uma vez, também na função sem crédito."""
+    _, trip = trip_user
+    etapa_id = await etapa(session, refs, trip.id, funcoes=('oe',), bordo='O3')
+    session.add(
+        TripEtapa(
+            etapa_id=etapa_id,
+            trip_id=vinculo_1gt,
+            func='pil',
+            func_bordo=bordo_1gt,
+        )
+    )
+    # Segunda etapa sem crédito: horas e etapas seguem contando.
+    await etapa(
+        session,
+        refs,
+        trip.id,
+        data=date(ANO, 3, 11),
+        funcoes=('pil',),
+        bordo='2P',
+    )
+    await session.commit()
+
+    data = await relatorio(client, trip.id, trip_token)
+    total = data['aeronaves']['total']
+    assert (total['pousos'], total['etapas'], total['tvoo']) == (2, 2, 240)
+    assert {
+        r['func']: (r['pousos'], r['etapas'])
+        for r in data['aeronaves']['por_funcao']
+    } == {'oe': (2, 1), 'pil': (2, 2)}
+
+
+@pytest.mark.parametrize(
+    ('meu_bordo', 'bordo_do_outro', 'pousos'),
+    [('2P', '1P', 0), ('1P', '2P', 2)],
+)
+async def test_posicao_de_outra_pessoa_nao_muda_o_credito(
+    client,
+    session,
+    trip_user,
+    trip_token,
+    outro_trip,
+    refs,
+    meu_bordo,
+    bordo_do_outro,
+    pousos,
+):
+    _, trip = trip_user
+    _, colega = outro_trip
+    etapa_id = await etapa(
+        session, refs, trip.id, funcoes=('pil',), bordo=meu_bordo
+    )
+    session.add(
+        TripEtapa(
+            etapa_id=etapa_id,
+            trip_id=colega.id,
+            func='pil',
+            func_bordo=bordo_do_outro,
+        )
+    )
+    await session.commit()
+
+    total = (await relatorio(client, trip.id, trip_token))['aeronaves'][
+        'total'
+    ]
+    assert (total['pousos'], total['etapas'], total['tvoo']) == (
+        pousos,
+        1,
+        120,
+    )

@@ -89,6 +89,7 @@ async def criar_etapa(
     dep=time(10),
     arr=time(12),
     titulo='104',
+    pousos=None,
 ):
     missao = Missao(titulo=titulo, obs=None, uae=org, is_simulador=sim)
     session.add(missao)
@@ -102,7 +103,7 @@ async def criar_etapa(
         dep=dep,
         arr=arr,
         anv=anv or ('9971' if sim else '2871'),
-        pousos=0 if sim else 2,
+        pousos=(0 if sim else 2) if pousos is None else pousos,
         tow=None,
         pax=None,
         carga=None,
@@ -680,3 +681,145 @@ async def test_nome_customizado_local_e_funcao_legada_sem_catalogo(
         row['func']: row['nome'] for row in real['por_aeronave_funcao']
     } == expected
     assert real['etapas'][0]['missao'] is None
+
+
+@pytest.mark.parametrize('sim', [False, True])
+@pytest.mark.parametrize(
+    ('func', 'bordo', 'pousos'),
+    [
+        ('pil', '1P', 3),
+        ('pil', 'IN', 3),
+        ('pil', 'AL', 3),
+        ('pil', '2P', 0),
+        ('pil', 'O3', 0),
+        ('oe', 'O3', 0),
+        ('mc', 'IC', 0),
+        ('lm', 'AC', 0),
+    ],
+)
+async def test_pousos_so_para_1p_in_e_al(
+    client,
+    session,
+    trip_user,
+    trip_token,
+    monthly_refs,
+    sim,
+    func,
+    bordo,
+    pousos,
+):
+    _, trip = trip_user
+    for data in (date(2024, 12, 31), date(2025, 2, 1), date(2025, 3, 10)):
+        voo = await criar_etapa(
+            session,
+            monthly_refs,
+            trip.id,
+            data=data,
+            sim=sim,
+            funcoes=((func, bordo),),
+            pousos=3,
+        )
+    await session.commit()
+
+    report = await consultar(client, trip.id, trip_token)
+    block = report['simuladores' if sim else 'aeronaves']
+    for key, etapas in (
+        ('total', 1),
+        ('acumulado_ano', 2),
+        ('acumulado_geral', 3),
+    ):
+        assert block[key]['pousos'] == pousos * etapas
+        assert block[key]['etapas'] == etapas
+        assert block[key]['tvoo'] == 120 * etapas
+    [linha] = block['etapas']
+    assert (linha['id'], linha['pousos']) == (voo.id, pousos)
+    [por_funcao] = block['por_aeronave_funcao']
+    assert (por_funcao['pousos'], por_funcao['etapas']) == (pousos, 1)
+    # O valor gravado na etapa nao muda.
+    assert await session.scalar(select(Etapa.pousos).limit(1)) == 3
+
+
+async def test_uma_posicao_que_credita_basta_e_nao_duplica_pousos(
+    client,
+    session,
+    trip_user,
+    trip_token,
+    monthly_refs,
+):
+    _, trip = trip_user
+    # '2P' ordena antes de 'IN': o credito nao depende da primeira linha.
+    await criar_etapa(
+        session,
+        monthly_refs,
+        trip.id,
+        funcoes=(('pil', '2P'), ('pil', 'IN')),
+    )
+    await criar_etapa(
+        session,
+        monthly_refs,
+        trip.id,
+        data=date(ANO, MES, 11),
+        funcoes=(('pil', '2P'),),
+    )
+    await session.commit()
+
+    block = (await consultar(client, trip.id, trip_token))['aeronaves']
+    for key in ('total', 'acumulado_ano', 'acumulado_geral'):
+        assert block[key]['pousos'] == 2
+        assert block[key]['etapas'] == 2
+        assert block[key]['tvoo'] == 240
+    assert [row['pousos'] for row in block['etapas']] == [2, 0]
+    [por_funcao] = block['por_aeronave_funcao']
+    assert (por_funcao['pousos'], por_funcao['etapas']) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    ('meu_bordo', 'bordo_do_outro', 'pousos'),
+    [('2P', '1P', 0), ('1P', '2P', 2)],
+)
+async def test_posicao_de_outra_pessoa_nao_muda_o_credito(
+    client,
+    session,
+    trip_user,
+    trip_token,
+    outro_trip,
+    monthly_refs,
+    meu_bordo,
+    bordo_do_outro,
+    pousos,
+):
+    _, trip = trip_user
+    _, colega = outro_trip
+    for data in (date(2024, 12, 31), date(2025, 2, 1), date(2025, 3, 10)):
+        voo = await criar_etapa(
+            session,
+            monthly_refs,
+            trip.id,
+            data=data,
+            funcoes=(('pil', meu_bordo),),
+        )
+        session.add(
+            TripEtapa(
+                etapa_id=voo.id,
+                trip_id=colega.id,
+                func='pil',
+                func_bordo=bordo_do_outro,
+            )
+        )
+    await session.commit()
+
+    block = (await consultar(client, trip.id, trip_token))['aeronaves']
+    for key, etapas in (
+        ('total', 1),
+        ('acumulado_ano', 2),
+        ('acumulado_geral', 3),
+    ):
+        assert block[key]['pousos'] == pousos * etapas
+        assert block[key]['etapas'] == etapas
+        assert block[key]['tvoo'] == 120 * etapas
+    [linha] = block['etapas']
+    assert (linha['id'], linha['pousos'], linha['tvoo']) == (
+        voo.id,
+        pousos,
+        120,
+    )

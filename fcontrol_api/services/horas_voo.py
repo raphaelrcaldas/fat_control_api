@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from sqlalchemy import Select, or_, select, union_all
+from sqlalchemy import Select, case, or_, select, union_all
 from sqlalchemy import func as sql_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -37,6 +37,10 @@ from fcontrol_api.models.estatistica.horas_anteriores import (
 from fcontrol_api.models.shared.aeronaves import Aeronave, ProjetoAnv
 from fcontrol_api.models.shared.funcoes import Funcao, FuncaoUae
 from fcontrol_api.models.shared.tripulantes import Tripulante
+
+# `TripEtapa.func_bordo` que credita os pousos da etapa nos relatórios
+# individuais do tripulante.
+POSICOES_COM_POUSO = ('1P', 'IN', 'AL')
 
 
 @dataclass(frozen=True)
@@ -402,6 +406,9 @@ def etapas_da_pessoa(
     organização, senão o padrão, senão o código): a mesma função por dois
     vínculos na mesma etapa sai uma vez só. Consulta nova:
     `consultar_etapas` filtra uma organização e um vínculo.
+
+    `pousos` é o da etapa se a pessoa ocupou, por qualquer vínculo, uma das
+    `POSICOES_COM_POUSO`; senão 0, igual em todas as linhas da etapa.
     """
     vinculos = select(Tripulante.id).where(Tripulante.user_id == user_id)
     filtros = [
@@ -435,7 +442,18 @@ def etapas_da_pessoa(
             Etapa.id,
             Etapa.data,
             Etapa.tvoo,
-            Etapa.pousos,
+            case(
+                (
+                    Etapa.id.in_(
+                        select(TripEtapa.etapa_id).where(
+                            TripEtapa.trip_id.in_(vinculos),
+                            TripEtapa.func_bordo.in_(POSICOES_COM_POUSO),
+                        )
+                    ),
+                    Etapa.pousos,
+                ),
+                else_=0,
+            ).label('pousos'),
             Missao.is_simulador,
             ProjetoAnv.modelo,
             sql_func.coalesce(regimes.c.diurno, 0).label('diurno'),

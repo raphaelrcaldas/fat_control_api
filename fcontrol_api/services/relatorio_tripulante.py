@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, case, select
 from sqlalchemy import func as sql_func
 
 from fcontrol_api.models.estatistica.etapa import (
@@ -13,6 +13,7 @@ from fcontrol_api.models.estatistica.etapa import (
 )
 from fcontrol_api.models.shared.aeronaves import Aeronave, ProjetoAnv
 from fcontrol_api.models.shared.funcoes import Funcao, FuncaoUae
+from fcontrol_api.services.horas_voo import POSICOES_COM_POUSO
 
 
 def consultar_etapas(
@@ -30,6 +31,9 @@ def consultar_etapas(
 
     Sem vínculos, cada etapa ocorre uma só vez, inclusive com tripulação
     histórica duplicada. Esse modo permite acumular o histórico em SQL.
+
+    `pousos` é o da etapa se o vínculo ocupou uma das `POSICOES_COM_POUSO`;
+    senão 0, igual em todas as linhas da etapa.
     """
     if detalhes and not vinculos:
         raise ValueError('detalhes exige vinculos: o produto seria cartesiano')
@@ -66,7 +70,18 @@ def consultar_etapas(
             Etapa.id,
             Etapa.data,
             Etapa.tvoo,
-            Etapa.pousos,
+            case(
+                (
+                    Etapa.id.in_(
+                        select(TripEtapa.etapa_id).where(
+                            TripEtapa.trip_id == trip_id,
+                            TripEtapa.func_bordo.in_(POSICOES_COM_POUSO),
+                        )
+                    ),
+                    Etapa.pousos,
+                ),
+                else_=0,
+            ).label('pousos'),
             Missao.is_simulador,
             ProjetoAnv.modelo,
             sql_func.coalesce(regimes.c.diurno, 0).label('diurno'),
