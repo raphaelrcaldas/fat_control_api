@@ -30,6 +30,11 @@ def _rotas_alheias(outro_id: int):
             'cegep/financeiro/pgts',
             {'user_id': outro_id, 'sit': ['d', 'g'], 'page': 1, 'limit': 20},
         ),
+        (
+            'financeiro-pgts-totais',
+            'cegep/financeiro/pgts/totais',
+            {'user_id': outro_id, 'sit': ['d', 'g']},
+        ),
     ]
 
 

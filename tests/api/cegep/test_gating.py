@@ -26,6 +26,7 @@ GATED = [
     ('GET', '/cegep/missoes/'),
     ('DELETE', '/cegep/missoes/99999'),
     ('GET', '/cegep/financeiro/pgts'),
+    ('GET', '/cegep/financeiro/pgts/totais'),
     ('GET', '/cegep/orcamento/'),
     ('GET', '/cegep/dados-bancarios/'),
     ('DELETE', '/cegep/dados-bancarios/99999'),
