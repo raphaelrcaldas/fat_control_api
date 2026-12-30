@@ -616,7 +616,7 @@ async def test_concurrent_writers_refresh_participants_after_wait(
         original = FragMisSchema.model_validate(missao)
         middle, final = deepcopy(original), deepcopy(original)
         for payload, person in [(middle, people[1]), (final, people[2])]:
-            await setup.refresh(person, ['posto', 'promocoes'])
+            await setup.refresh(person, ['posto', 'promocoes', 'antiguidade'])
             payload.users[0] = payload.users[0].model_copy(
                 update={
                     'user_id': person.id,

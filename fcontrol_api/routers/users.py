@@ -13,7 +13,6 @@ from fcontrol_api.database import get_session
 from fcontrol_api.enums.especialidade import EspecialidadeEnum
 from fcontrol_api.enums.quadro import QuadroEnum
 from fcontrol_api.models.security.logs import UserActionLog
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User, UserPromo
 from fcontrol_api.schemas.logs import UserActionLogOut
@@ -305,18 +304,15 @@ async def read_users(
     page: Annotated[int, Query(ge=1)] = 1,
     per_page: Annotated[int, Query(ge=1, le=100)] = 15,
 ):
+    """Lista os usuários por antiguidade, com filtros e paginação.
+
+    Exige `users.view`. Com org ativa, só os da unidade; no contexto Sistema,
+    todos.
+    """
     offset = (page - 1) * per_page
 
-    # Query base ordenada (determinística com User.id como critério final)
-    base_query = (
-        select(User)
-        .join(PostoGrad)
-        .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            func.coalesce(User.ant_rel, 0).asc(),
-            User.id,
-        )
+    base_query = select(User).order_by(
+        User.antiguidade,
     )
 
     # Query de contagem

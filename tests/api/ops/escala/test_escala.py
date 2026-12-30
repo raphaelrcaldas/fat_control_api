@@ -97,6 +97,26 @@ async def test_returns_eligible_trip(client, session, users, token_sem_perm):
     ]
 
 
+@pytest.mark.parametrize('sort', ['quads_asc', 'horas_voo'])
+async def test_empate_segue_a_antiguidade(
+    client, session, users, token_sem_perm, sort
+):
+    """Mesmo posto e mesma contagem: decide a antiguidade, não o vínculo."""
+    moderno, antigo = users
+    moderno.p_g = antigo.p_g = '2s'
+    moderno.ult_promo = date(2022, 1, 1)
+    antigo.ult_promo = date(2015, 1, 1)
+    trips = [await _trip_with_func(session, u.id) for u in (moderno, antigo)]
+    await session.commit()
+
+    resp = await client.get(
+        URL, params=_params(sort=sort), headers=_auth(token_sem_perm)
+    )
+
+    assert resp.status_code == HTTPStatus.OK
+    assert _all_trip_ids(resp.json()['data']) == [trips[1].id, trips[0].id]
+
+
 async def test_ineligible_quad_group_400(
     client, session, users, token_sem_perm
 ):

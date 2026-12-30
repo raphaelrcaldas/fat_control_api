@@ -16,7 +16,6 @@ from fcontrol_api.models.instrucao.subprogramas import (
     Subprograma,
     TripulanteSubprograma,
 )
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.instrucao.paops import (
@@ -210,13 +209,9 @@ async def get_paop(paop_id: PaopId, session: Session, active_org: ActiveOrg):
             )
             .join(Tripulante, Tripulante.id == TripulanteSubprograma.trip_id)
             .join(User, User.id == Tripulante.user_id)
-            .join(PostoGrad, PostoGrad.short == User.p_g)
             .where(PaopSubprograma.paop_id == paop_id)
             .order_by(
-                PostoGrad.ant.asc(),
-                User.ult_promo.asc().nulls_first(),
-                sa_func.coalesce(User.ant_rel, 0).asc(),
-                User.id,
+                User.antiguidade,
             )
         )
     ).all()

@@ -29,7 +29,7 @@ def get_campos_pendentes(obj: object) -> list[str]:
     """
     return [
         col.key
-        for col in inspect(User).columns
+        for col in inspect(User).local_table.columns
         if col.nullable and not getattr(obj, col.key, None)
     ]
 

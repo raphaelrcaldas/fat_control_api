@@ -4,13 +4,14 @@ Testes para o endpoint GET /ops/om/{id} (detalhes de ordem de missao).
 Testa busca por ID, retorno de relacionamentos e cenarios de erro.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http import HTTPStatus
 
 import pytest
+from sqlalchemy import update
 
-from fcontrol_api.models.shared.om import Etiqueta
-from tests.factories import OrdemMissaoFactory
+from fcontrol_api.models.shared.om import Etiqueta, OrdemTripulacao
+from tests.factories import OrdemMissaoFactory, TripFactory
 
 pytestmark = pytest.mark.anyio
 
@@ -198,3 +199,47 @@ async def test_get_ordem_requires_auth(client):
     """Endpoint requer autenticacao."""
     response = await client.get(f'{BASE_URL}/1')
     assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+
+async def test_tripulacao_mantem_a_ordem_em_que_foi_salva(
+    client, session, users, token
+):
+    """A ordem é a do momento da OM: nem promoção nem o banco a mudam."""
+    primeiro, segundo = users
+    primeiro.p_g = segundo.p_g = 'cp'
+    primeiro.ult_promo = date(2015, 1, 1)
+    segundo.ult_promo = date(2020, 1, 1)
+    ordem = OrdemMissaoFactory(created_by=primeiro.id)
+    trips = [TripFactory(user_id=u.id) for u in (primeiro, segundo)]
+    session.add_all([ordem, *trips])
+    await session.flush()
+    linhas = [
+        OrdemTripulacao(
+            ordem_id=ordem.id, tripulante_id=t.id, funcao='pil', p_g='cp'
+        )
+        for t in trips
+    ]
+    session.add_all(linhas)
+    await session.flush()
+
+    # O segundo passa a ser o mais antigo, e regravar a primeira linha a leva
+    # para o fim da tabela: sem ORDER BY, ela voltaria por último.
+    segundo.p_g = 'mj'
+    await session.flush()
+    await session.execute(
+        update(OrdemTripulacao)
+        .where(OrdemTripulacao.id == linhas[0].id)
+        .values(p_g='cp')
+    )
+    ordem_id, esperado = ordem.id, [t.id for t in trips]
+    await session.commit()
+    session.expunge_all()
+
+    response = await client.get(
+        f'{BASE_URL}/{ordem_id}',
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    tripulacao = response.json()['data']['tripulacao']
+    assert [t['tripulante_id'] for t in tripulacao] == esperado

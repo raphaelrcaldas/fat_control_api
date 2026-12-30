@@ -1,7 +1,6 @@
 """Projeções de GLE para os contratos de resposta da API."""
 
 from collections.abc import Sequence
-from datetime import date
 from http import HTTPStatus
 
 from fastapi import HTTPException
@@ -57,11 +56,7 @@ async def montar_missao(
     # `p_g` gravado, não o atual: promover alguém não reescreve a apuração.
     militares = sorted(
         missao.militares,
-        key=lambda m: (
-            m.user.posto.ant,
-            m.user.ult_promo or date.min,
-            m.user.ant_rel or 0,
-        ),
+        key=lambda m: m.user.antiguidade,
     )
     apuracao = await apurar(
         session,

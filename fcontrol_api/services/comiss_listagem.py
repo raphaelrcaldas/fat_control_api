@@ -5,7 +5,6 @@ from typing import Literal
 from sqlalchemy import Boolean, Float, case, cast, func
 
 from fcontrol_api.models.cegep.comiss import Comissionamento
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.cegep.comiss import ComissOrderBy
 
@@ -50,19 +49,10 @@ def ordenar_comiss(
         )
 
     if order_by == 'militar':
-        query = query.join(PostoGrad, User.p_g == PostoGrad.short)
-        # O comparador do Client trata promoção ausente como '' e ant_rel
-        # ausente como zero: vêm antes em ASC, depois em DESC.
-        columns = [
-            PostoGrad.ant,
-            User.ult_promo,
-            func.coalesce(User.ant_rel, 0),
-        ]
         clauses = [
-            column.asc().nulls_first()
+            User.antiguidade.asc()
             if direction == 'asc'
-            else column.desc().nulls_last()
-            for column in columns
+            else User.antiguidade.desc()
         ]
     else:
         # `vals_comp` é texto decimal no JSONB: `->>` e CAST para FLOAT

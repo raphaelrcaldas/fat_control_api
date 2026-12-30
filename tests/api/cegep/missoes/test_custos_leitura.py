@@ -113,7 +113,7 @@ async def militares(session):
         )
     await session.commit()
     for u in todos:
-        await session.refresh(u, ['posto', 'promocoes'])
+        await session.refresh(u, ['posto', 'promocoes', 'antiguidade'])
     return {
         's_antigo': s_antigo,
         's_moderno': s_moderno,

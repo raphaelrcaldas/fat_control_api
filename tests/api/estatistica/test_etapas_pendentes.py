@@ -207,10 +207,9 @@ async def test_voo_nao_devolve_trigramas(client, token, pendencias, dupla):
 async def test_trigramas_empate_total_desempata_por_id_do_tripulante(
     client, token, session, pendencias
 ):
-    """Mesmo posto, mesma `ult_promo` e `ant_rel` nulo: decide o trip_id.
+    """Mesmo posto e `ult_promo`, sem `ant_rel` nem praça: decide o id.
 
-    Espelha o client (`ant_rel` nulo = 0 e desempate por `trip_id`). O
-    trigrama do menor id e alfabeticamente o ultimo, e o de maior id e
+    O trigrama do menor id e alfabeticamente o ultimo, e o de maior id e
     inserido antes na tabela de ligacao: nada alem do id explica a ordem.
     """
     _, _, recente, _ = pendencias
@@ -219,7 +218,12 @@ async def test_trigramas_empate_total_desempata_por_id_do_tripulante(
     )
     trips = []
     for trig in ('ZZY', 'AAB'):
-        user = UserFactory(p_g='1t', ult_promo=date(2015, 1, 1), ant_rel=None)
+        user = UserFactory(
+            p_g='1t',
+            ult_promo=date(2015, 1, 1),
+            ant_rel=None,
+            data_praca=None,
+        )
         session.add(user)
         await session.flush()
         trip = TripFactory(user_id=user.id, trig=trig)
@@ -289,13 +293,13 @@ async def _trigramas_ordenados(client, token, session, recente, specs):
     return por_id[recente.id]['trigramas']
 
 
-async def test_trigramas_ult_promo_nulo_vem_antes_do_preenchido(
+async def test_trigramas_ult_promo_nulo_vem_depois_do_preenchido(
     client, token, session, pendencias
 ):
-    """Mesmo posto: `ult_promo` nulo precede o preenchido (`nulls_first`).
+    """Mesmo posto: `ult_promo` nulo fica depois do preenchido.
 
-    O preenchido tem menor id, trigrama alfabeticamente primeiro e e
-    inserido antes; sem `nulls_first` o PG poe o nulo por ultimo.
+    O nulo tem menor id, trigrama alfabeticamente primeiro e e inserido
+    antes.
     """
     _, _, recente, _ = pendencias
 
@@ -304,19 +308,19 @@ async def test_trigramas_ult_promo_nulo_vem_antes_do_preenchido(
         token,
         session,
         recente,
-        [('AAB', date(2015, 1, 1), None), ('ZZY', None, None)],
+        [('AAB', None, None), ('ZZY', date(2015, 1, 1), None)],
     )
 
     assert trigramas == ['ZZY', 'AAB']
 
 
-async def test_trigramas_ant_rel_nulo_conta_como_zero(
+async def test_trigramas_ant_rel_nulo_vem_depois(
     client, token, session, pendencias
 ):
-    """Mesma `ult_promo`: `ant_rel` nulo (= 0) precede `ant_rel=1`.
+    """Mesma `ult_promo`: `ant_rel` nulo fica depois de `ant_rel=1`.
 
-    O `ant_rel=1` tem menor id, trigrama alfabeticamente primeiro e e
-    inserido antes; sem o `coalesce` o PG poe o nulo por ultimo.
+    O nulo tem menor id, trigrama alfabeticamente primeiro e e inserido
+    antes.
     """
     _, _, recente, _ = pendencias
 
@@ -326,8 +330,8 @@ async def test_trigramas_ant_rel_nulo_conta_como_zero(
         session,
         recente,
         [
-            ('AAB', date(2015, 1, 1), 1),
-            ('ZZY', date(2015, 1, 1), None),
+            ('AAB', date(2015, 1, 1), None),
+            ('ZZY', date(2015, 1, 1), 1),
         ],
     )
 

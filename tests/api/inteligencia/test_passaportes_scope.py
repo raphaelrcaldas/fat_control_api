@@ -83,7 +83,7 @@ async def test_lista_so_traz_tripulantes_da_org(client, session, token):
 async def test_lista_traz_os_criterios_da_propria_ordem(
     client, session, token
 ):
-    """Posto, promoção (nula primeiro), relativa (nula = 0) e id."""
+    """Posto, promoção, `ant_rel` (ausentes no fim) e id; e a posição."""
     promo = date(2020, 12, 31)
     criados = []
     for p_g, ult_promo, ant_rel in (
@@ -99,23 +99,26 @@ async def test_lista_traz_os_criterios_da_propria_ordem(
             p_g=p_g,
             ult_promo=ult_promo,
             ant_rel=ant_rel,
+            data_praca=date(2010, 1, 1),
         )
         criados.append(user)
     await session.commit()
 
     resp = await client.get(URL, headers=_auth(token))
     relativa, empate_1, empate_2, sem_promo, capitao = criados
-    esperados = [capitao, sem_promo, empate_1, empate_2, relativa]
+    esperados = [capitao, relativa, empate_1, empate_2, sem_promo]
     ids = {user.id for user in criados}
     linhas = [r for r in resp.json()['data'] if r['user_id'] in ids]
     assert [r['user_id'] for r in linhas] == [u.id for u in esperados]
     assert [(r['ult_promo'], r['ant_rel']) for r in linhas] == [
         ('2020-12-31', 5),
-        (None, 9),
-        ('2020-12-31', None),
-        ('2020-12-31', None),
         ('2020-12-31', 2),
+        ('2020-12-31', None),
+        ('2020-12-31', None),
+        (None, 9),
     ]
+    posicoes = [r['antiguidade'] for r in linhas]
+    assert posicoes == sorted(set(posicoes))
     assert linhas[0]['posto_ant'] < linhas[1]['posto_ant']
 
 

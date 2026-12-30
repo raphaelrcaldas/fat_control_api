@@ -231,6 +231,7 @@ async def test_ordem_por_valor_em_texto_decimal_e_numerica(
 async def test_antiguidade_nulos_e_desempate(
     client, session, token, users, direction
 ):
+    """Sem promoção fica depois; do mesmo militar, decide o id."""
     user, other = users
     user.p_g = other.p_g = '3s'
     user.ult_promo = None
@@ -253,7 +254,7 @@ async def test_antiguidade_nulos_e_desempate(
         headers={'Authorization': f'Bearer {token}'},
     )
     assert response.status_code == HTTPStatus.OK
-    indices = [1, 2, 0] if direction == 'asc' else [0, 1, 2]
+    indices = [0, 1, 2] if direction == 'asc' else [1, 2, 0]
     assert [item['id'] for item in response.json()['data']] == [
         registros[i].id for i in indices
     ]
@@ -272,8 +273,8 @@ async def test_antiguidade_posto_e_relativa(
     other.ult_promo = (
         date(2010, 1, 1) if criterio == 'posto' else user.ult_promo
     )
-    user.ant_rel = None
-    other.ant_rel = 1
+    user.ant_rel = None if criterio == 'posto' else 1
+    other.ant_rel = 1 if criterio == 'posto' else None
     antigo = ComissFactory(user_id=user.id, status=status)
     moderno = ComissFactory(user_id=other.id, status=status)
     session.add_all([moderno, antigo])

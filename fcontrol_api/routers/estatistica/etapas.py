@@ -20,7 +20,6 @@ from fcontrol_api.models.estatistica.etapa import (
     TipoMissao,
     TripEtapa,
 )
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.estatistica.etapa import (
@@ -355,21 +354,13 @@ async def list_etapas_pendentes(
             .join(Missao, Missao.id == Etapa.missao_id)
             .join(Tripulante, Tripulante.id == TripEtapa.trip_id)
             .join(User, User.id == Tripulante.user_id)
-            .join(PostoGrad, PostoGrad.short == User.p_g)
             .where(
                 Missao.uae == active_org,
                 Etapa.missao_id.in_([g.missao_id for g in recortadas]),
             )
-            # Espelha o client (`compareByAntiguidade` + desempate por
-            # trip_id em simulador/helpers/sessoes.ts): posto, `ult_promo`
-            # nulo PRIMEIRO (o client o trata como ""), `ant_rel` nulo
-            # como 0 e, por fim, `Tripulante.id` (= `TripEtapa.trip_id`).
-            .order_by(
-                PostoGrad.ant.asc(),
-                User.ult_promo.asc().nulls_first(),
-                sql_func.coalesce(User.ant_rel, 0).asc(),
-                Tripulante.id.asc(),
-            )
+            # Espelha o client: `comparePilotos`, em
+            # simulador/helpers/sessoes.ts.
+            .order_by(User.antiguidade, Tripulante.id.asc())
         )
         for missao_id, trig in trig_rows.all():
             trigs = trigramas_por_missao.setdefault(missao_id, [])

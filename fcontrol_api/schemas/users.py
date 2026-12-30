@@ -28,6 +28,17 @@ ULT_PROMO_DESC = (
 )
 
 
+ANTIGUIDADE_DESC = (
+    'Posição por antiguidade entre todos os usuários do sistema, somente '
+    'leitura; menor é mais antigo. Serve só para ordenar: muda quando outro '
+    'militar é cadastrado, promovido ou alterado'
+)
+ANT_REL_DESC = (
+    'Antiguidade no quadro: desempata quem tem o mesmo posto e o mesmo '
+    'histórico de promoções; menor é mais antigo'
+)
+
+
 class UserSchema(BaseModel):
     """Payload de cadastro do militar.
 
@@ -44,17 +55,28 @@ class UserSchema(BaseModel):
     p_g: PostoGradEnum
     nome_guerra: str
     saram: str = Field(min_length=7, max_length=7)
-    quadro: QuadroEnum | None = None
-    esp: EspecialidadeEnum | None = None
+    quadro: QuadroEnum | None = Field(
+        default=None, description='Sigla do quadro do militar'
+    )
+    esp: EspecialidadeEnum | None = Field(
+        default=None, description='Sigla da especialidade do militar'
+    )
     nome_completo: str | None = None
-    id_fab: str | None = Field(default=None, min_length=6, max_length=6)
+    id_fab: str | None = Field(
+        default=None,
+        min_length=6,
+        max_length=6,
+        description='Número da identidade FAB, 6 dígitos',
+    )
     cpf: str | None = None
     telefone: str | None = None
     nasc: date | None = None
-    data_praca: date | None = None
+    data_praca: date | None = Field(
+        default=None, description='Data de praça do militar'
+    )
     email_pess: EmailStr | None = None
     email_fab: EmailStr | None = None
-    ant_rel: int | None = Field(default=None, gt=0)
+    ant_rel: int | None = Field(default=None, gt=0, description=ANT_REL_DESC)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -164,7 +186,12 @@ class UserUpdate(UserSchema):
     p_g: PostoGradEnum | None = None
     nome_guerra: str | None = None
     saram: str | None = Field(default=None, min_length=7, max_length=7)
-    active: bool | None = None
+    active: bool | None = Field(
+        default=None,
+        description=(
+            'Usuário ativo; `false` desativa também os vínculos de tripulante'
+        ),
+    )
 
     @field_validator('p_g', 'nome_guerra', 'saram', 'active')
     @classmethod
@@ -186,9 +213,9 @@ class UserPromoCreate(BaseModel):
 class UserPromoPublic(BaseModel):
     id: int
     user_id: int
-    p_g: PostoGradEnum
+    p_g: PostoGradEnum = Field(description='Posto ou graduação alcançado')
     posto: PostoGradSchema
-    data_promo: date
+    data_promo: date = Field(description='Data da promoção')
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -225,7 +252,10 @@ class UserPublic(BaseModel):
     unidade: str
     telefone: str | None = None
     ult_promo: date | None = Field(default=None, description=ULT_PROMO_DESC)
-    ant_rel: int | None = None
+    ant_rel: int | None = Field(default=None, description=ANT_REL_DESC)
+    # Opcional porque este schema também chega em payload (missões), onde o
+    # valor é ignorado; na resposta vem sempre.
+    antiguidade: int | None = Field(default=None, description=ANTIGUIDADE_DESC)
     promocoes: list[UserPromoPublic] = []
     model_config = ConfigDict(from_attributes=True)
 

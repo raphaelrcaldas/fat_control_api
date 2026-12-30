@@ -274,13 +274,7 @@ async def get_fragmentos(
 
     # Ordena os usuários dentro de cada missão por posto/antiguidade
     for frag in db_frags:
-        frag.users.sort(
-            key=lambda u: (
-                u.user.posto.ant,
-                u.user.ult_promo or date.min,
-                u.user.ant_rel or 0,
-            )
-        )
+        frag.users.sort(key=lambda u: u.user.antiguidade)
 
     return paginated_response(
         items=db_frags,
@@ -310,13 +304,7 @@ async def get_missao(id: int, session: Session, active_org: ActiveOrg):
         )
 
     # Ordena usuários por posto/antiguidade
-    missao.users.sort(
-        key=lambda u: (
-            u.user.posto.ant,
-            u.user.ult_promo or date.min,
-            u.user.ant_rel or 0,
-        )
-    )
+    missao.users.sort(key=lambda u: u.user.antiguidade)
 
     # Buscar logs de auditoria
     logs_result = await session.scalars(

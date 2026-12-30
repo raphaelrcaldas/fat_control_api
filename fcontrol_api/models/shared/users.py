@@ -1,10 +1,16 @@
 from datetime import date, datetime
 
 from sqlalchemy import ForeignKey, Identity, String, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import (
+    Mapped,
+    column_property,
+    mapped_column,
+    relationship,
+)
 
 from fcontrol_api.enums.posto_grad import PostoGradEnum
 from fcontrol_api.models.shared.posto_grad import PostoGrad
+from fcontrol_api.services.antiguidade import posicao_por_antiguidade
 
 from .base import Base
 
@@ -39,6 +45,8 @@ class User(Base):
     data_praca: Mapped[date] = mapped_column(nullable=True)
     ult_promo: Mapped[date] = mapped_column(nullable=True)
     password: Mapped[str]
+    # "Antiguidade no Quadro" nas telas. O nome da coluna é o antigo
+    # (antiguidade relativa), mantido para não exigir migration.
     ant_rel: Mapped[int] = mapped_column(nullable=True)
     first_login: Mapped[bool] = mapped_column(default=True)
     active: Mapped[bool] = mapped_column(init=False, default=True)
@@ -79,3 +87,11 @@ class UserPromo(Base):
     data_promo: Mapped[date] = mapped_column(nullable=False)
 
     posto = relationship('PostoGrad', lazy='joined', uselist=False)
+
+
+# Somente leitura; a regra está em `services/antiguidade.py`.
+User.antiguidade = column_property(
+    posicao_por_antiguidade(
+        User.__table__, UserPromo.__table__, PostoGrad.__table__
+    )
+)

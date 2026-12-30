@@ -8,7 +8,7 @@ from typing import Annotated
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.database import get_session
@@ -148,6 +148,7 @@ async def list_passaportes(
             PostoGrad.ant.label('posto_ant'),
             User.ult_promo,
             User.ant_rel,
+            User.antiguidade,
             User.quadro,
             User.esp,
             User.nome_guerra,
@@ -179,10 +180,7 @@ async def list_passaportes(
             User.active.is_(True),
         )
         .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            func.coalesce(User.ant_rel, 0).asc(),
-            User.id,
+            User.antiguidade,
         )
     )
 
@@ -203,6 +201,7 @@ async def list_passaportes(
             posto_ant=r.posto_ant,
             ult_promo=r.ult_promo,
             ant_rel=r.ant_rel,
+            antiguidade=r.antiguidade,
             quadro=r.quadro,
             esp=r.esp,
             nome_guerra=r.nome_guerra,
@@ -586,16 +585,12 @@ async def get_passaportes_orfaos(session: Session, active_org: ActiveOrg):
     result = await session.execute(
         select(Passaporte, User)
         .join(User, User.id == Passaporte.user_id)
-        .join(PostoGrad, PostoGrad.short == User.p_g)
         .where(
             User.active.is_(False),
             User.unidade == active_org,
         )
         .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            func.coalesce(User.ant_rel, 0).asc(),
-            User.id,
+            User.antiguidade,
         )
     )
 

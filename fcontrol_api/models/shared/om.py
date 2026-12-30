@@ -127,11 +127,14 @@ class OrdemMissao(Base):
         init=False,
         order_by='OrdemEtapa.dt_dep',
     )
+    # Ordem em que foi salva, a antiguidade daquele momento: promoção posterior
+    # não reordena OM já gravada. O primeiro piloto sai como comandante.
     tripulacao: Mapped[list['OrdemTripulacao']] = relationship(
         'OrdemTripulacao',
         lazy='selectin',
         cascade='all, delete-orphan',
         init=False,
+        order_by='OrdemTripulacao.id',
     )
     user_created = relationship(
         'User',

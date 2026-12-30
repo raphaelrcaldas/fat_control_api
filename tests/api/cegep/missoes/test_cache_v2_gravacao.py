@@ -473,7 +473,7 @@ async def _limpar(engine, user_ids):
 
 
 async def _participante(session, user, sit):
-    await session.refresh(user, ['posto', 'promocoes'])
+    await session.refresh(user, ['posto', 'promocoes', 'antiguidade'])
     return UserFragMis(
         user_id=user.id,
         p_g=user.p_g,

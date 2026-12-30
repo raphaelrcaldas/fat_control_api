@@ -375,18 +375,12 @@ async def list_trips(
     total = await session.scalar(count_query) or 0
 
     # Query principal para buscar tripulantes com ordenação e paginação
-    order = [
-        PostoGrad.ant.asc(),
-        User.ult_promo.asc().nulls_first(),
-        sql_func.coalesce(User.ant_rel, 0).asc(),
-    ]
+    order = [User.antiguidade, Tripulante.id.asc()]
     if include_inactive:
         order.insert(0, and_(User.active, Tripulante.active).desc())
-    order.append(Tripulante.id.asc())
     main_query = (
         select(Tripulante)
         .join(User)
-        .join(PostoGrad)
         .where(Tripulante.id.in_(select(filtered_ids.c.id)))
         .order_by(*order)
         .offset((page - 1) * per_page)

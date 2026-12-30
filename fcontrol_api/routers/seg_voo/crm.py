@@ -2,12 +2,11 @@ from http import HTTPStatus
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from fcontrol_api.database import get_session
 from fcontrol_api.models.seg_voo.crm import CrmCertificado
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.response import ApiResponse
@@ -70,7 +69,6 @@ async def list_crm(
         )
         .select_from(Tripulante)
         .join(User, User.id == Tripulante.user_id)
-        .join(PostoGrad, PostoGrad.short == User.p_g)
         .outerjoin(
             CrmCertificado,
             CrmCertificado.user_id == User.id,
@@ -81,10 +79,7 @@ async def list_crm(
             User.active.is_(True),
         )
         .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            func.coalesce(User.ant_rel, 0).asc(),
-            User.id,
+            User.antiguidade,
         )
     )
 
@@ -163,16 +158,12 @@ async def get_crm_orfaos(session: Session, active_org: ActiveOrg):
     result = await session.execute(
         select(User)
         .join(CrmCertificado, CrmCertificado.user_id == User.id)
-        .join(PostoGrad, PostoGrad.short == User.p_g)
         .where(
             User.active.is_(False),
             User.unidade == active_org,
         )
         .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            func.coalesce(User.ant_rel, 0).asc(),
-            User.id,
+            User.antiguidade,
         )
     )
 

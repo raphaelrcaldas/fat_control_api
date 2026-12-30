@@ -52,6 +52,7 @@ async def test_create_user_success(
     assert resp['message'] == 'Usuário adicionado com sucesso'
     assert resp['data'] is not None
     assert resp['data']['saram'] == user_data['saram']
+    assert resp['data']['antiguidade'] is not None
 
     # Verifica que o usuário foi criado no banco
     db_user = await session.scalar(

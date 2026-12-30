@@ -318,9 +318,8 @@ async def test_read_users_filter_pg_and_active(client, session, token):
 async def test_read_users_ordem_canonica_de_antiguidade(
     client, session, token
 ):
-    """Mesma ordem de `GET /ops/trips/`: no mesmo posto, `ult_promo` nulo
-    primeiro e `ant_rel` nulo como 0. Antes o PostgreSQL punha os dois nulos
-    no fim (padrão do ASC) e a pessoa mudava de posição entre telas."""
+    """Ordem de `services/antiguidade.py`: no mesmo posto, quem não tem a
+    data ou `ant_rel` vem depois. A resposta traz a posição da lista."""
     specs = [
         ('com_tudo', date(2018, 1, 1), 1),
         ('sem_promo', None, 5),
@@ -347,7 +346,9 @@ async def test_read_users_ordem_canonica_de_antiguidade(
 
     assert response.status_code == HTTPStatus.OK
     assert [u['id'] for u in response.json()['data']] == [
-        ids['sem_promo'],
-        ids['sem_ant'],
         ids['com_tudo'],
+        ids['sem_ant'],
+        ids['sem_promo'],
     ]
+    posicoes = [u['antiguidade'] for u in response.json()['data']]
+    assert posicoes == sorted(posicoes)

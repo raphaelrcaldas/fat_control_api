@@ -9,6 +9,7 @@ from pydantic import (
 )
 
 from fcontrol_api.enums.status_passaporte import StatusPassaporteEnum
+from fcontrol_api.schemas.users import ANTIGUIDADE_DESC
 
 
 class PassaporteBase(BaseModel):
@@ -82,6 +83,7 @@ class TripPassaporteOut(BaseModel):
     posto_ant: int
     ult_promo: date | None
     ant_rel: int | None
+    antiguidade: int = Field(description=ANTIGUIDADE_DESC)
     quadro: str | None
     esp: str | None
     nome_guerra: str

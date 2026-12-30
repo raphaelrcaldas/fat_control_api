@@ -10,6 +10,8 @@ from pydantic import (
     model_validator,
 )
 
+from fcontrol_api.schemas.users import ANTIGUIDADE_DESC
+
 # Janela da data de uma etapa: de 2020 ate hoje no dia UTC.
 #
 # Etapa registra voo que ja aconteceu: data futura nao existe por regra de
@@ -180,6 +182,7 @@ class TripEtapaOut(BaseModel):
     ant: int
     ult_promo: Annotated[date | None, Body()]
     ant_rel: int | None
+    antiguidade: int = Field(description=ANTIGUIDADE_DESC)
 
 
 class OIEtapaOut(BaseModel):

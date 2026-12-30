@@ -18,7 +18,6 @@ from fcontrol_api.models.estatistica.esf_aer import EsforcoAereo
 from fcontrol_api.models.estatistica.etapa import Etapa, OIEtapa, TripEtapa
 from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.indisp import Indisp
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.indisp import (
@@ -139,7 +138,6 @@ async def get_crew_indisp(
     trip_query = (
         select(Tripulante)
         .join(Tripulante.user)
-        .join(User.posto)
         .options(
             selectinload(Tripulante.user).selectinload(User.posto),
         )
@@ -152,9 +150,7 @@ async def get_crew_indisp(
             )
         )
         .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            sql_func.coalesce(User.ant_rel, 0).asc(),
+            User.antiguidade,
         )
     )
 

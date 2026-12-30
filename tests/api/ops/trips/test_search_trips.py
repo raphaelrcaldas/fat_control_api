@@ -96,6 +96,7 @@ async def test_existing_search_keeps_active_only_default(
 async def test_missing_seniority_keeps_canonical_order_across_pages(
     client, session, token, matching_trips
 ):
+    """Sem promoção, depois de quem tem; sem `ant_rel`, por último."""
     for index in (2, 3):
         user = await session.get(User, matching_trips[index].user_id)
         user.ult_promo = None
@@ -117,7 +118,7 @@ async def test_missing_seniority_keeps_canonical_order_across_pages(
         )
         assert response.status_code == HTTPStatus.OK
         ids.extend(item['id'] for item in response.json()['data'])
-    assert ids == [matching_trips[i].id for i in (3, 2, 0)]
+    assert ids == [matching_trips[i].id for i in (0, 2, 3)]
 
 
 async def test_search_requires_permission(client, token_sem_perm):

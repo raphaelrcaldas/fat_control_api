@@ -14,7 +14,6 @@ from fcontrol_api.database import get_session
 from fcontrol_api.models.aeromedica.atas import AtaInspecao
 from fcontrol_api.models.aeromedica.cartoes import CartaoSaude
 from fcontrol_api.models.security.logs import UserActionLog
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
 from fcontrol_api.schemas.aeromedica.cartoes import (
@@ -111,7 +110,6 @@ async def get_cartoes_saude(
             cemal_tem_ata,
             total_atas,
         )
-        .join(PostoGrad)
         .outerjoin(
             Tripulante,
             and_(
@@ -159,10 +157,7 @@ async def get_cartoes_saude(
         query = query.where(Tripulante.func.in_(funcs))
 
     query = query.order_by(
-        PostoGrad.ant.asc(),
-        User.ult_promo.asc().nulls_first(),
-        func.coalesce(User.ant_rel, 0).asc(),
-        User.id,
+        User.antiguidade,
     )
 
     result = await session.execute(query)
@@ -206,7 +201,6 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
                 'atas_size'
             ),
         )
-        .join(PostoGrad, PostoGrad.short == User.p_g)
         .outerjoin(CartaoSaude, CartaoSaude.user_id == User.id)
         .outerjoin(AtaInspecao, AtaInspecao.user_id == User.id)
         .where(
@@ -219,7 +213,6 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
             User.nome_guerra,
             User.nome_completo,
             CartaoSaude.id,
-            PostoGrad.ant,
         )
         .having(
             or_(
@@ -228,10 +221,7 @@ async def get_orfaos_aeromedica(session: Session, active_org: ActiveOrg):
             )
         )
         .order_by(
-            PostoGrad.ant.asc(),
-            User.ult_promo.asc().nulls_first(),
-            func.coalesce(User.ant_rel, 0).asc(),
-            User.id,
+            User.antiguidade,
         )
     )
 

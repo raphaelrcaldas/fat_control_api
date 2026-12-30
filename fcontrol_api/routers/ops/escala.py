@@ -20,7 +20,6 @@ from fcontrol_api.models.estatistica.etapa import (
 )
 from fcontrol_api.models.shared.aeronaves import Aeronave, ProjetoAnv
 from fcontrol_api.models.shared.indisp import Indisp
-from fcontrol_api.models.shared.posto_grad import PostoGrad
 from fcontrol_api.models.shared.quads import Quad, QuadsGroup, QuadsType
 from fcontrol_api.models.shared.tripulantes import Tripulante
 from fcontrol_api.models.shared.users import User
@@ -188,7 +187,6 @@ async def get_escala_disponiveis(
         )
         .select_from(Tripulante)
         .join(User, User.id == Tripulante.user_id)
-        .join(PostoGrad, PostoGrad.short == User.p_g)
         .outerjoin(CartaoSaude, CartaoSaude.user_id == User.id)
         .outerjoin(
             data_ult_voo_subq,
@@ -220,13 +218,13 @@ async def get_escala_disponiveis(
     if sort == 'horas_voo':
         trips_query = trips_query.order_by(
             tvoo_year_expr.asc(),
-            PostoGrad.ant.asc(),
+            User.antiguidade,
             Tripulante.id.asc(),
         )
     else:
         trips_query = trips_query.order_by(
             total_quads_expr.asc(),
-            PostoGrad.ant.asc(),
+            User.antiguidade,
             Tripulante.id.asc(),
         )
 

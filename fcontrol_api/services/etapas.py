@@ -427,6 +427,7 @@ async def fetch_trip_data(
             User.p_g,
             User.ult_promo,
             User.ant_rel,
+            User.antiguidade,
             PostoGrad.ant,
         )
         .select_from(TripEtapa)
@@ -448,6 +449,7 @@ async def fetch_trip_data(
                 ant=row.ant,
                 ult_promo=row.ult_promo,
                 ant_rel=row.ant_rel,
+                antiguidade=row.antiguidade,
             )
         )
 
