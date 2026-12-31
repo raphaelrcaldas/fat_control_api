@@ -1,9 +1,10 @@
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from http import HTTPStatus
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -65,6 +66,50 @@ ROTULOS_CAMPOS_COMISS = {
 }
 
 
+type MotivoComiss = Literal['ausente', 'nao_cobre', 'fechado']
+
+
+async def comiss_impeditivos(
+    user_ids: Collection[int],
+    afast: datetime,
+    regres: datetime,
+    session: AsyncSession,
+    active_org: str,
+) -> dict[int, tuple[MotivoComiss, int | None]]:
+    """Por que cada militar não pode ir comissionado neste período, com o
+    comissionamento fechado, se for o caso. Quem pode fica fora do resultado.
+
+    A missão precisa caber inteira num comissionamento aberto da org ativa.
+    """
+    comiss = (
+        await session.scalars(
+            select(Comissionamento).where(
+                Comissionamento.user_id.in_(user_ids),
+                Comissionamento.uae == active_org,
+            )
+        )
+    ).all()
+
+    impeditivos: dict[int, tuple[MotivoComiss, int | None]] = {}
+    for user_id in user_ids:
+        do_militar = [c for c in comiss if c.user_id == user_id]
+        cobrindo = [
+            c
+            for c in do_militar
+            if datetime.combine(c.data_ab, time(0, 0, 0)) <= afast
+            and regres <= datetime.combine(c.data_fc, time(23, 59, 59))
+        ]
+        if not do_militar:
+            impeditivos[user_id] = ('ausente', None)
+        elif not cobrindo:
+            impeditivos[user_id] = ('nao_cobre', None)
+        elif all(c.status == 'fechado' for c in cobrindo):
+            # Comissionamento fechado está congelado: a missão não entra
+            # nem muda o fechamento sem a reabertura.
+            impeditivos[user_id] = ('fechado', cobrindo[0].id)
+    return impeditivos
+
+
 async def verificar_usrs_comiss(
     users: list[UserFragMis],
     afast: datetime,
@@ -78,40 +123,20 @@ async def verificar_usrs_comiss(
     se a data da missão está contida na data do
     comissionamento
     """
-    # procura comissionamentos da org ativa dos usuários da missão
-    # (missão da org A só conta para comissionamento da org A)
-    query_comiss = select(Comissionamento).where(
-        Comissionamento.user_id.in_([u.user_id for u in users]),
-        Comissionamento.uae == active_org,
+    impeditivos = await comiss_impeditivos(
+        [u.user_id for u in users], afast, regres, session, active_org
     )
-    result_comiss = (await session.scalars(query_comiss)).all()
 
-    user_no_comiss: list[UserFragMis] = []
-    user_no_mis: list[UserFragMis] = []
-    user_fechado: list[UserFragMis] = []
-    for uf in users:
-        # todos os comissionamentos deste usuário na org (abertos e fechados)
-        comiss_for_user = [c for c in result_comiss if c.user_id == uf.user_id]
+    def com(motivo: MotivoComiss) -> list[UserFragMis]:
+        return [
+            u
+            for u in users
+            if impeditivos.get(u.user_id, (None,))[0] == motivo
+        ]
 
-        # se não houver comissionamento para o usuário
-        if not comiss_for_user:
-            user_no_comiss.append(uf)
-            continue
-
-        # verifica se a missão está contida no intervalo do comissionamento
-        cobrindo: list[Comissionamento] = []
-        for c in comiss_for_user:
-            comiss_data_ab = datetime.combine(c.data_ab, time(0, 0, 0))
-            comiss_data_fc = datetime.combine(c.data_fc, time(23, 59, 59))
-            if comiss_data_ab <= afast and regres <= comiss_data_fc:
-                cobrindo.append(c)
-
-        if not cobrindo:
-            user_no_mis.append(uf)
-        elif all(c.status == 'fechado' for c in cobrindo):
-            # Comissionamento fechado está congelado: a missão não entra
-            # nem muda o fechamento sem a reabertura.
-            user_fechado.append(uf)
+    user_no_comiss = com('ausente')
+    user_no_mis = com('nao_cobre')
+    user_fechado = com('fechado')
 
     if user_no_mis or user_no_comiss or user_fechado:
         msg_parts = []

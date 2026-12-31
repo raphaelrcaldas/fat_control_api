@@ -57,15 +57,13 @@ from fcontrol_api.services.missao import (
     avaliar_missao,
     bloquear_militares,
     bloquear_missoes,
+    consultar_militares,
     exigir_missao_descongelada,
     sincronizar_custos_missao,
     validar_regras_missao,
     verificar_conflitos,
 )
-from fcontrol_api.services.posto_missao import (
-    aplicar_postos,
-    consultar_postos,
-)
+from fcontrol_api.services.posto_missao import aplicar_postos
 from fcontrol_api.utils.responses import paginated_response, success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
@@ -373,25 +371,29 @@ async def get_missao(id: int, session: Session, active_org: ActiveOrg):
 
 @router.post(
     '/postos',
-    summary='Consultar o posto dos militares no período da missão',
+    summary='Consultar posto e pendências dos militares no período da missão',
     response_model=ApiResponse[list[PostoMissaoOut]],
     dependencies=[CreateMis],
 )
 async def consultar_postos_missao(
     payload: PostosMissaoInput, session: Session, active_org: ActiveOrg
 ):
-    """Posto que cada militar terá na missão, sem gravar nada.
+    """Posto que cada militar terá na missão e o que impede o lançamento
+    dele, sem gravar nada.
 
-    Vem do histórico de promoções, na data do afastamento, e é o mesmo que a
+    As pendências são outras missões no período, inclusive de outra
+    organização, e a falta de comissionamento para situação `c`. O posto vem do
+    histórico de promoções, na data do afastamento, e é o mesmo que a
     gravação da missão aplica. Use antes de salvar: `bloqueia` indica que a
-    gravação recusaria o militar neste período, e `aviso` diz o motivo.
+    gravação recusaria o militar neste período, e o motivo está em `aviso`,
+    em `pendencias` ou nos dois.
 
     Exige `cegep.missoes.create`. Só responde sobre militar da organização
     ativa ou que já esteja na missão informada; os demais voltam bloqueados,
     sem posto.
     """
     return success_response(
-        data=await consultar_postos(payload, session, active_org)
+        data=await consultar_militares(payload, session, active_org)
     )
 
 

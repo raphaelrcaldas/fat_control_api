@@ -1,7 +1,13 @@
 from datetime import date, datetime
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    NaiveDatetime,
+)
 
 from fcontrol_api.enums.posto_grad import PostoGradEnum
 from fcontrol_api.schemas.cegep.custos import SituacaoCusto
@@ -168,19 +174,40 @@ class PostosMissaoInput(BaseModel):
         default=None,
         description=(
             'Missão em edição. Militar que já está nela, sem promoção '
-            'registrada até o afastamento, mantém o posto gravado.'
+            'registrada até o afastamento, mantém o posto gravado. Ela não '
+            'conta como conflito.'
         ),
     )
-    afast: datetime = Field(description='Afastamento, no horário local.')
-    regres: datetime = Field(description='Regresso, no horário local.')
+    afast: NaiveDatetime = Field(
+        description='Afastamento, no horário local, sem fuso.'
+    )
+    regres: NaiveDatetime = Field(
+        description='Regresso, no horário local, sem fuso.'
+    )
     meia_diaria_regresso: bool = Field(
         default=False,
         description=(
             'Há pernoite com meia diária terminando na data do regresso, que '
-            'então também é paga em `c` e `d`.'
+            'então também é paga em `c` e `d` e conflita com missão que '
+            'comece nesse dia.'
         ),
     )
     militares: list[PostoMissaoInput] = Field(min_length=1, max_length=100)
+
+
+class PendenciaMilitarOut(BaseModel):
+    texto: str = Field(description='Texto pronto para mostrar ao usuário.')
+    missao_id: int | None = Field(
+        default=None,
+        description=(
+            'Missão em conflito, para abrir. Nulo quando é de outra '
+            'organização, que o texto só identifica pela sigla.'
+        ),
+    )
+    comiss_id: int | None = Field(
+        default=None,
+        description='Comissionamento fechado que cobre o período, para abrir.',
+    )
 
 
 class PostoMissaoOut(BaseModel):
@@ -190,11 +217,22 @@ class PostoMissaoOut(BaseModel):
         description='Posto na data do afastamento; nulo se não há como obter.',
     )
     aviso: str | None = Field(
-        default=None, description='Texto pronto para mostrar ao usuário.'
+        default=None,
+        description='Sobre o posto. Texto pronto para mostrar ao usuário.',
+    )
+    pendencias: list[PendenciaMilitarOut] = Field(
+        default=[],
+        description=(
+            'Outras missões no período e falta de comissionamento. Qualquer '
+            'uma impede a gravação.'
+        ),
     )
     bloqueia: bool = Field(
         default=False,
-        description='A gravação recusa o militar neste período.',
+        description=(
+            'A gravação recusa o militar neste período. O motivo está em '
+            '`aviso`, em `pendencias` ou nos dois.'
+        ),
     )
     atualizar_historico: bool = Field(
         default=False,

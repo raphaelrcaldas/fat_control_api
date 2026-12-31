@@ -1,4 +1,6 @@
-from datetime import date, timedelta
+from collections.abc import Collection
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from http import HTTPStatus
 
 from fastapi import HTTPException
@@ -21,9 +23,15 @@ from fcontrol_api.schemas.cegep.custos import (
     CustoPernoiteInput,
     CustoUserFragInput,
 )
-from fcontrol_api.schemas.cegep.missoes import FragMisSchema
+from fcontrol_api.schemas.cegep.missoes import (
+    FragMisSchema,
+    PendenciaMilitarOut,
+    PostoMissaoOut,
+    PostosMissaoInput,
+)
 from fcontrol_api.services.comis import (
     bloquear_comissionamentos,
+    comiss_impeditivos,
     localizar_comiss_por_footprints,
     recalcular_cache_comiss,
     recalcular_cache_de,
@@ -48,6 +56,11 @@ from fcontrol_api.services.custos.referencias import (
     ReferenciasAusentes,
     mensagens_faltas,
     nomes_cidades,
+)
+from fcontrol_api.services.posto_missao import (
+    MILITAR_NAO_ENCONTRADO,
+    consultar_postos,
+    termina_com_meia_diaria,
 )
 
 # Namespace estável "CEGE" (CEGEP), separado de outros advisory locks.
@@ -202,42 +215,44 @@ def validar_regras_missao(
         )
 
 
-async def verificar_conflitos(
-    payload: FragMisSchema, session: AsyncSession, active_org: str
-):
-    """Barra o cadastro se algum militar ja esta escalado no periodo.
+@dataclass
+class ConflitoMissao:
+    user_frag: UserFrag
+    missao: FragMis
+    motivos: set[str] = field(default_factory=set)
+
+    @property
+    def motivo(self) -> str:
+        return ' / '.join(sorted(self.motivos))
+
+
+async def buscar_conflitos(
+    user_ids: Collection[int],
+    afast: datetime,
+    regres: datetime,
+    session: AsyncSession,
+    *,
+    meia_diaria_regresso: bool,
+    missao_id: int | None,
+) -> list[ConflitoMissao]:
+    """Outras missões que impedem cada militar neste período.
 
     A busca NAO e escopada por organizacao de proposito: o militar e
     universal, e estar em missao de outra unidade no mesmo periodo e um
-    conflito real, que quem cadastra precisa saber.
-
-    O que nao pode vazar e QUAL missao da outra unidade: `tipo_doc` e
-    `n_doc` so entram na mensagem quando a missao conflitante e da org
-    ativa. Fora dela, a mensagem identifica apenas a organizacao — o
-    bastante para quem cadastra saber a quem recorrer.
+    conflito real, que quem cadastra precisa saber. QUAL missao da outra
+    unidade nao pode vazar: quem monta a mensagem so identifica a missao
+    quando ela e da org ativa.
     """
-    user_ids = [u.user_id for u in payload.users]
     if not user_ids:
-        return
+        return []
 
-    afast_date = payload.afast.date()
-    regres_date = payload.regres.date()
-
-    # O payload encerra com meia diária no dia do regresso?
-    check_md_ult_pnt = any(
-        p.meia_diaria and p.data_fim == regres_date for p in payload.pernoites
-    )
-
-    # Agrega conflitos por (missão, militar), acumulando os motivos para
-    # evitar linhas repetidas quando a missão tem vários pernoites.
-    conflitos: dict[tuple[int, int], dict] = {}
+    # Agrega por (missão, militar), acumulando os motivos para evitar
+    # linhas repetidas quando a missão tem vários pernoites.
+    conflitos: dict[tuple[int, int], ConflitoMissao] = {}
 
     def _registrar(uf: UserFrag, fm: FragMis, motivo: str):
         chave = (fm.id, uf.user_id)
-        item = conflitos.setdefault(
-            chave, {'uf': uf, 'fm': fm, 'motivos': set()}
-        )
-        item['motivos'].add(motivo)
+        conflitos.setdefault(chave, ConflitoMissao(uf, fm)).motivos.add(motivo)
 
     # (1) Sobreposição de datas — independe de a missão ter pernoites.
     overlap_query = (
@@ -246,24 +261,27 @@ async def verificar_conflitos(
         .options(selectinload(UserFrag.user))
         .where(
             UserFrag.user_id.in_(user_ids),
-            FragMis.afast < payload.regres,
-            payload.afast < FragMis.regres,
+            FragMis.afast < regres,
+            afast < FragMis.regres,
         )
+        .order_by(FragMis.afast, FragMis.id)
     )
-    if payload.id:
-        overlap_query = overlap_query.where(FragMis.id != payload.id)
+    if missao_id:
+        overlap_query = overlap_query.where(FragMis.id != missao_id)
 
     for uf, fm in (await session.execute(overlap_query)).all():
         _registrar(uf, fm, 'sobreposição de datas')
 
     # (2) Conflitos de meia diária adjacente — dependem dos pernoites.
+    afast_date = afast.date()
+    regres_date = regres.date()
     md_conds = [
         and_(
             PernoiteFrag.meia_diaria,
             PernoiteFrag.data_fim == afast_date,
         )
     ]
-    if check_md_ult_pnt:
+    if meia_diaria_regresso:
         md_conds.append(PernoiteFrag.data_ini == regres_date)
 
     md_query = (
@@ -275,23 +293,43 @@ async def verificar_conflitos(
             UserFrag.user_id.in_(user_ids),
             or_(*md_conds),
         )
+        .order_by(FragMis.afast, FragMis.id)
     )
-    if payload.id:
-        md_query = md_query.where(FragMis.id != payload.id)
+    if missao_id:
+        md_query = md_query.where(FragMis.id != missao_id)
 
     for uf, fm, pn in (await session.execute(md_query)).all():
         if pn.meia_diaria and pn.data_fim == afast_date:
             _registrar(uf, fm, 'afastamento em conflito com meia diária')
-        if check_md_ult_pnt and pn.data_ini == regres_date:
+        if meia_diaria_regresso and pn.data_ini == regres_date:
             _registrar(uf, fm, 'meia diária em conflito com o afastamento')
 
+    return list(conflitos.values())
+
+
+async def verificar_conflitos(
+    payload: FragMisSchema, session: AsyncSession, active_org: str
+):
+    """Barra o cadastro se algum militar ja esta escalado no periodo.
+
+    `tipo_doc` e `n_doc` so entram na mensagem quando a missao conflitante
+    e da org ativa. Fora dela, a mensagem identifica apenas a organizacao —
+    o bastante para quem cadastra saber a quem recorrer.
+    """
+    conflitos = await buscar_conflitos(
+        [u.user_id for u in payload.users],
+        payload.afast,
+        payload.regres,
+        session,
+        meia_diaria_regresso=termina_com_meia_diaria(payload),
+        missao_id=payload.id,
+    )
     if not conflitos:
         return
 
     msg = 'Verifique o seguinte conflito:'
-    for item in conflitos.values():
-        uf, fm = item['uf'], item['fm']
-        motivo_txt = ' / '.join(sorted(item['motivos']))
+    for item in conflitos:
+        uf, fm = item.user_frag, item.missao
         # Missao de outra unidade: identifica a organizacao, nunca o
         # documento dela.
         origem = (
@@ -301,7 +339,7 @@ async def verificar_conflitos(
         )
         row = (
             f'\n - {origem} '
-            f'{uf.user.p_g} {uf.user.nome_guerra} -> {motivo_txt}'
+            f'{uf.user.p_g} {uf.user.nome_guerra} -> {item.motivo}'
         ).upper()
         msg += row
 
@@ -309,6 +347,70 @@ async def verificar_conflitos(
         status_code=HTTPStatus.BAD_REQUEST,
         detail=msg,
     )
+
+
+async def consultar_militares(
+    payload: PostosMissaoInput, session: AsyncSession, active_org: str
+) -> list[PostoMissaoOut]:
+    """O que a gravação diria de cada militar: posto, outras missões no
+    período e comissionamento. Não grava nada."""
+    postos = await consultar_postos(payload, session, active_org)
+    # De quem não é da unidade não sai nada, nem que está em missão.
+    por_militar = {
+        p.user_id: p for p in postos if p.aviso != MILITAR_NAO_ENCONTRADO
+    }
+
+    for conflito in await buscar_conflitos(
+        list(por_militar),
+        payload.afast,
+        payload.regres,
+        session,
+        meia_diaria_regresso=payload.meia_diaria_regresso,
+        missao_id=payload.missao_id,
+    ):
+        fm = conflito.missao
+        da_org = fm.uae == active_org
+        onde = (
+            f'na {fm.tipo_doc.upper()} {fm.n_doc}, de {fm.afast:%d/%m/%Y} '
+            f'a {fm.regres:%d/%m/%Y}'
+            if da_org
+            else f'em missão da {fm.uae.upper()}'
+        )
+        pendencia = PendenciaMilitarOut(
+            texto=f'Já está {onde}: {conflito.motivo}.',
+            missao_id=fm.id if da_org else None,
+        )
+        pendencias = por_militar[conflito.user_frag.user_id].pendencias
+        # Duas missões da mesma unidade externa dariam a mesma frase.
+        if pendencia not in pendencias:
+            pendencias.append(pendencia)
+
+    comissionados = [
+        m.user_id
+        for m in payload.militares
+        if m.sit == 'c' and m.user_id in por_militar
+    ]
+    textos = {
+        'ausente': 'Não está comissionado nesta unidade.',
+        'nao_cobre': (
+            'Não tem comissionamento que cubra todo o período da missão.'
+        ),
+        'fechado': (
+            'O comissionamento que cobre o período está fechado. Reabra-o '
+            'para incluir a missão.'
+        ),
+    }
+    impeditivos = await comiss_impeditivos(
+        comissionados, payload.afast, payload.regres, session, active_org
+    )
+    for user_id, (motivo, comiss_id) in impeditivos.items():
+        por_militar[user_id].pendencias.append(
+            PendenciaMilitarOut(texto=textos[motivo], comiss_id=comiss_id)
+        )
+
+    for posto in por_militar.values():
+        posto.bloqueia = posto.bloqueia or bool(posto.pendencias)
+    return postos
 
 
 async def adicionar_missao(

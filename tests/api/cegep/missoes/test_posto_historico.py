@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 
 from fcontrol_api.models.cegep.missoes import FragMis, UserFrag
 from fcontrol_api.models.shared.users import UserPromo
-from tests.factories import UserPromoFactory
+from tests.factories import ComissFactory, UserPromoFactory
 
 pytestmark = pytest.mark.anyio
 
@@ -129,9 +129,17 @@ async def test_promocao_durante_a_missao_recusada(session, capitao, salvar):
     ],
 )
 async def test_promocao_no_dia_do_regresso(
-    capitao, consultar, sit, meia, bloqueia
+    session, capitao, consultar, sit, meia, bloqueia
 ):
     """Só impede quando a data do regresso é paga."""
+    session.add(
+        ComissFactory(
+            user_id=capitao.id,
+            data_ab=date(2026, 8, 1),
+            data_fc=date(2026, 9, 30),
+        )
+    )
+    await session.commit()
     posto = await consultar(
         capitao.id,
         '2026-08-28',
@@ -154,6 +162,7 @@ async def test_promocao_na_data_do_afastamento(capitao, consultar):
         'user_id': capitao.id,
         'p_g': 'mj',
         'aviso': None,
+        'pendencias': [],
         'bloqueia': False,
         'atualizar_historico': False,
     }
@@ -264,6 +273,7 @@ async def test_militar_de_outra_org_nao_revela_o_historico(
         'user_id': capitao.id,
         'p_g': None,
         'aviso': 'Militar não encontrado nesta unidade.',
+        'pendencias': [],
         'bloqueia': True,
         'atualizar_historico': False,
     }

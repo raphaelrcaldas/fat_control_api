@@ -22,6 +22,14 @@ from fcontrol_api.schemas.cegep.missoes import (
 )
 
 ATUALIZE = 'Atualize o histórico de promoções do militar.'
+MILITAR_NAO_ENCONTRADO = 'Militar não encontrado nesta unidade.'
+
+
+def termina_com_meia_diaria(payload: FragMisSchema) -> bool:
+    regres = payload.regres.date()
+    return any(
+        p.meia_diaria and p.data_fim == regres for p in payload.pernoites
+    )
 
 
 def _br(data: date) -> str:
@@ -172,7 +180,7 @@ async def _resolver_postos(
                 PostoMissaoOut(
                     user_id=user_id,
                     bloqueia=True,
-                    aviso='Militar não encontrado nesta unidade.',
+                    aviso=MILITAR_NAO_ENCONTRADO,
                 )
             )
             continue
@@ -223,13 +231,12 @@ async def aplicar_postos(
 ) -> None:
     """Troca o `p_g` recebido pelo do histórico; 400 com todos os motivos
     quando algum militar não pode ser lançado no período."""
-    regres = payload.regres.date()
     postos = await _resolver_postos(
         {u.user_id: u.sit for u in payload.users},
         gravados,
         payload.afast,
         payload.regres,
-        any(p.meia_diaria and p.data_fim == regres for p in payload.pernoites),
+        termina_com_meia_diaria(payload),
         session,
         active_org,
     )
