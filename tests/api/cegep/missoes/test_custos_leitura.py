@@ -56,6 +56,7 @@ from tests.factories import (
     PernoiteFragFactory,
     UserFactory,
     UserFragFactory,
+    UserPromoFactory,
 )
 
 pytestmark = pytest.mark.anyio
@@ -103,6 +104,10 @@ async def militares(session):
     todos = [s_antigo, s_moderno, terceiro, cabo]
     session.add_all(todos)
     await session.flush()
+    session.add_all(
+        UserPromoFactory(user_id=u.id, p_g=u.p_g, data_promo=u.ult_promo)
+        for u in todos
+    )
     for u in (s_antigo, s_moderno):
         session.add(
             ComissFactory(

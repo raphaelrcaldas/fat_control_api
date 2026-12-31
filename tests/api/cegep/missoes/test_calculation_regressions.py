@@ -60,6 +60,7 @@ from tests.factories import (
     PernoiteFragFactory,
     UserFactory,
     UserFragFactory,
+    UserPromoFactory,
 )
 
 pytestmark = pytest.mark.anyio
@@ -507,6 +508,7 @@ async def test_mission_writes_wait_for_commission_before_locking_mission(
         user = UserFactory()
         setup.add(user)
         await setup.flush()
+        setup.add(UserPromoFactory(user_id=user.id, p_g='cp'))
         user_ids.append(user.id)
         comiss = ComissFactory(
             user_id=user.id,
@@ -596,6 +598,7 @@ async def test_concurrent_writers_refresh_participants_after_wait(
         setup.add_all(people)
         await setup.flush()
         user_ids.extend(u.id for u in people)
+        setup.add_all(UserPromoFactory(user_id=u.id, p_g='cp') for u in people)
         commissions = [
             ComissFactory(
                 user_id=u.id,
@@ -698,6 +701,7 @@ async def test_new_mission_waits_for_reference_update(isolated_concurrency):
         user = UserFactory()
         setup.add(user)
         await setup.flush()
+        setup.add(UserPromoFactory(user_id=user.id, p_g='cp'))
         user_ids.append(user.id)
         old = await materializar(
             setup, [(user, 'd')], date(2026, 10, 10), date(2026, 10, 12)

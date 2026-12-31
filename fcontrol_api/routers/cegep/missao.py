@@ -10,6 +10,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from fcontrol_api.database import get_session
+from fcontrol_api.enums.posto_grad import PostoGradEnum
 from fcontrol_api.models.cegep.comiss import Comissionamento
 from fcontrol_api.models.cegep.missoes import (
     FragEtiqueta,
@@ -26,9 +27,12 @@ from fcontrol_api.schemas.cegep.missoes import (
     MissaoLogOut,
     MissoesFilterParams,
     PernoiteFragMis,
+    PostoMissaoOut,
+    PostosMissaoInput,
     UserFragMis,
 )
 from fcontrol_api.schemas.response import (
+    ApiErrorResponse,
     ApiPaginatedResponse,
     ApiResponse,
 )
@@ -57,6 +61,10 @@ from fcontrol_api.services.missao import (
     sincronizar_custos_missao,
     validar_regras_missao,
     verificar_conflitos,
+)
+from fcontrol_api.services.posto_missao import (
+    aplicar_postos,
+    consultar_postos,
 )
 from fcontrol_api.utils.responses import paginated_response, success_response
 
@@ -364,10 +372,54 @@ async def get_missao(id: int, session: Session, active_org: ActiveOrg):
 
 
 @router.post(
+    '/postos',
+    summary='Consultar o posto dos militares no período da missão',
+    response_model=ApiResponse[list[PostoMissaoOut]],
+    dependencies=[CreateMis],
+)
+async def consultar_postos_missao(
+    payload: PostosMissaoInput, session: Session, active_org: ActiveOrg
+):
+    """Posto que cada militar terá na missão, sem gravar nada.
+
+    Vem do histórico de promoções, na data do afastamento, e é o mesmo que a
+    gravação da missão aplica. Use antes de salvar: `bloqueia` indica que a
+    gravação recusaria o militar neste período, e `aviso` diz o motivo.
+
+    Exige `cegep.missoes.create`. Só responde sobre militar da organização
+    ativa ou que já esteja na missão informada; os demais voltam bloqueados,
+    sem posto.
+    """
+    return success_response(
+        data=await consultar_postos(payload, session, active_org)
+    )
+
+
+@router.post(
     '/',
     summary='Criar ou atualizar missão do CEGEP',
     response_model=ApiResponse[None],
     dependencies=[CreateMis],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Regra da missão não atendida: período ou pernoites, '
+                'promoção de militar durante a missão, militar sem promoção '
+                'registrada até o afastamento, conflito com outra missão ou '
+                'com comissionamento, ou falta de valor vigente de diária ou '
+                'soldo.'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Missão inexistente na organização ativa.',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': 'Missão ligada a comissionamento fechado.',
+        },
+    },
 )
 async def create_or_update_missao(
     payload: FragMisSchema,
@@ -375,6 +427,13 @@ async def create_or_update_missao(
     current_user: CurrentUser,
     active_org: ActiveOrg,
 ):
+    """Cria a missão ou, com `id`, substitui a existente na organização ativa.
+
+    Exige `cegep.missoes.create`. Pernoites, militares e etiquetas são
+    trocados pelos enviados, e os custos da missão e dos comissionamentos
+    ligados são recalculados. O `p_g` enviado é ignorado: o posto vem do
+    histórico de promoções (consulte `POST /cegep/missoes/postos`).
+    """
     # Edição sem o campo (cliente antigo) mantém o valor gravado, então é ele
     # que decide se o encadeamento de missão nacional se aplica.
     internacional = payload.internacional
@@ -396,6 +455,7 @@ async def create_or_update_missao(
     # Capturar snapshot anterior e usuários antigos ANTES de deletar
     usuarios_antigos_comiss: list[tuple[int, date, date]] = []
     ids_antigos: list[int] = []
+    postos_gravados: dict[int, PostoGradEnum] = {}
     before_snapshot: dict | None = None
     missao_antiga: FragMis | None = None
     if payload.id:
@@ -409,6 +469,9 @@ async def create_or_update_missao(
             # Missão de comissionamento fechado está congelada.
             await exigir_missao_descongelada(missao_antiga.id, session)
             ids_antigos = [u.user_id for u in missao_antiga.users]
+            postos_gravados = {
+                u.user_id: PostoGradEnum(u.p_g) for u in missao_antiga.users
+            }
             before_snapshot = missao_snapshot(
                 missao_antiga,
                 missao_antiga.users,
@@ -454,6 +517,9 @@ async def create_or_update_missao(
         await exigir_missao_descongelada(missao_antiga.id, session)
 
     missao = await adicionar_missao(payload, session, active_org)
+
+    # O posto determina o valor pago: vem do histórico, não do cliente.
+    await aplicar_postos(payload, postos_gravados, session, active_org)
 
     await verificar_conflitos(payload, session, active_org)
 

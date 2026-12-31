@@ -151,6 +151,60 @@ class UserFragMis(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class PostoMissaoInput(BaseModel):
+    user_id: int
+    sit: Literal['c', 'd', 'g'] | None = Field(
+        default=None,
+        description=(
+            'Situação na missão: `c` comissionado, `d` diária, `g` '
+            'gratificação de representação. Omita enquanto não escolhida: '
+            'vale a regra de `c` e `d`.'
+        ),
+    )
+
+
+class PostosMissaoInput(BaseModel):
+    missao_id: int | None = Field(
+        default=None,
+        description=(
+            'Missão em edição. Militar que já está nela, sem promoção '
+            'registrada até o afastamento, mantém o posto gravado.'
+        ),
+    )
+    afast: datetime = Field(description='Afastamento, no horário local.')
+    regres: datetime = Field(description='Regresso, no horário local.')
+    meia_diaria_regresso: bool = Field(
+        default=False,
+        description=(
+            'Há pernoite com meia diária terminando na data do regresso, que '
+            'então também é paga em `c` e `d`.'
+        ),
+    )
+    militares: list[PostoMissaoInput] = Field(min_length=1, max_length=100)
+
+
+class PostoMissaoOut(BaseModel):
+    user_id: int
+    p_g: PostoGradEnum | None = Field(
+        default=None,
+        description='Posto na data do afastamento; nulo se não há como obter.',
+    )
+    aviso: str | None = Field(
+        default=None, description='Texto pronto para mostrar ao usuário.'
+    )
+    bloqueia: bool = Field(
+        default=False,
+        description='A gravação recusa o militar neste período.',
+    )
+    atualizar_historico: bool = Field(
+        default=False,
+        description=(
+            'O histórico de promoções do militar está incompleto ou diverge '
+            'do cadastro ou da missão, e precisa ser conferido.'
+        ),
+    )
+
+
 class FragMisSchema(BaseModel):
     id: Optional[int] = None
     n_doc: NumDoc

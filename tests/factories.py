@@ -33,7 +33,7 @@ from fcontrol_api.models.shared.operacao import Operacao
 from fcontrol_api.models.shared.posto_grad import Soldo
 from fcontrol_api.models.shared.quads import Quad
 from fcontrol_api.models.shared.tripulantes import Tripulante
-from fcontrol_api.models.shared.users import User
+from fcontrol_api.models.shared.users import User, UserPromo
 from fcontrol_api.schemas.funcoes import opers
 from fcontrol_api.utils.validators import calcular_dv_saram
 from tests.seed.funcoes import CODIGOS as FUNC_CODIGOS
@@ -115,6 +115,17 @@ class UserFactory(factory.Factory):
     data_praca = factory.fuzzy.FuzzyDate(datetime.date(2005, 1, 1))
     ult_promo = factory.fuzzy.FuzzyDate(datetime.date(2010, 1, 1))
     password = factory.LazyAttribute(lambda obj: f'{obj.nome_guerra}-secret')
+
+
+class UserPromoFactory(factory.Factory):
+    """Promoção do histórico. Requer `user_id` e `p_g`; a data padrão é antiga
+    o bastante para valer em qualquer missão de teste."""
+
+    class Meta:
+        model = UserPromo
+
+    user_id: int
+    data_promo = datetime.date(2000, 1, 1)
 
 
 class TripFactory(factory.Factory):

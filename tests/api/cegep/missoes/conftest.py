@@ -15,7 +15,18 @@ from tests.factories import (
     FragMisFactory,
     PernoiteFragFactory,
     UserFragFactory,
+    UserPromoFactory,
 )
+
+
+@pytest.fixture
+async def users(session, users):
+    """Com histórico: o posto da missão vem da promoção vigente na data."""
+    session.add_all(UserPromoFactory(user_id=u.id, p_g=u.p_g) for u in users)
+    await session.commit()
+    for u in users:
+        await session.refresh(u)
+    return users
 
 
 @pytest.fixture

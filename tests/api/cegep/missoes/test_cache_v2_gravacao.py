@@ -44,6 +44,7 @@ from tests.factories import (
     FragMisFactory,
     UserFactory,
     UserFragFactory,
+    UserPromoFactory,
 )
 
 pytestmark = pytest.mark.anyio
@@ -127,8 +128,16 @@ async def test_sem_diaria_vigente_400_com_mensagem(
 
 
 async def test_posto_sem_grupo_400(
-    client, session, token, missao_base_payload, monkeypatch
+    client, session, token, users, missao_base_payload, monkeypatch
 ):
+    # O seed não tem grupo de diária para aspirante.
+    session.add(
+        UserPromoFactory(
+            user_id=users[0].id, p_g='as', data_promo=date(2001, 1, 1)
+        )
+    )
+    await session.commit()
+
     commits = []
     original = session.commit
 
@@ -140,8 +149,6 @@ async def test_posto_sem_grupo_400(
 
     payload = deepcopy(missao_base_payload)
     payload['n_doc'] = 9203
-    # O seed não tem grupo de diária para aspirante.
-    payload['users'][0]['p_g'] = 'as'
 
     response = await client.post(
         '/cegep/missoes/', headers=auth(token), json=payload
@@ -532,6 +539,9 @@ async def test_cc1_conjunto_travado(session):
         a, b = UserFactory(), UserFactory()
         setup.add_all([a, b])
         await setup.flush()
+        setup.add_all(
+            UserPromoFactory(user_id=u.id, p_g=u.p_g) for u in (a, b)
+        )
         x = ComissFactory(
             user_id=a.id, data_ab=date(2026, 10, 1), data_fc=date(2026, 10, 5)
         )
@@ -648,6 +658,7 @@ async def test_cc3_missoes_sobrepostas_serializadas(session):
         user = UserFactory()
         setup.add(user)
         await setup.flush()
+        setup.add(UserPromoFactory(user_id=user.id, p_g=user.p_g))
         participante = await _participante(setup, user, 'd')
         primeira = _payload(
             9401, [participante], date(2026, 10, 10), date(2026, 10, 12)
@@ -744,6 +755,7 @@ async def test_fechamento_concorrente_congela_missao(session, acao):
         user = UserFactory()
         setup.add(user)
         await setup.flush()
+        setup.add(UserPromoFactory(user_id=user.id, p_g=user.p_g))
         comiss = ComissFactory(
             user_id=user.id,
             data_ab=date(2026, 10, 1),
