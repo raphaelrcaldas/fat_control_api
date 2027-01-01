@@ -98,6 +98,7 @@
     "ops.operacoes": [
       "create",
       "delete",
+      "update",
       "view"
     ],
     "ops.operacoes.etapas": [
@@ -106,7 +107,15 @@
     ],
     "ops.operacoes.militar": [
       "create",
-      "delete"
+      "delete",
+      "update",
+      "view"
+    ],
+    "ops.operacoes.redop": [
+      "view"
+    ],
+    "ops.operacoes.sebo": [
+      "view"
     ],
     "ops.ordem_missao": [
       "create",

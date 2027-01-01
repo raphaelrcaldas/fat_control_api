@@ -371,6 +371,8 @@ async def test_sebo_por_funcao_separa_horas_e_posicoes(
 
     funcoes = await _sebo(client, operacao, token, 'sebo_funcoes')
 
+    assert {m['oper'] for f in funcoes for m in f['militares']} == {'in'}
+
     assert {
         f['func']: [
             (m['nome_guerra'], m['etapas'], m['horas'], m['posicoes'])

@@ -54,7 +54,11 @@ from fcontrol_api.schemas.ops.operacao import (
 )
 from fcontrol_api.schemas.response import ApiErrorResponse, ApiResponse
 from fcontrol_api.schemas.users import UserPublic
-from fcontrol_api.security import ActiveOrg, permission_checker
+from fcontrol_api.security import (
+    ActiveOrg,
+    has_org_permission,
+    permission_checker,
+)
 from fcontrol_api.services.logs import log_user_action
 from fcontrol_api.utils.responses import success_response
 from fcontrol_api.utils.strings import escape_like
@@ -65,6 +69,7 @@ router = APIRouter(prefix='/operacoes', tags=['operacoes'])
 
 ViewOper = Depends(permission_checker('ops.operacoes', 'view'))
 CreateOper = Depends(permission_checker('ops.operacoes', 'create'))
+UpdateOper = Depends(permission_checker('ops.operacoes', 'update'))
 DeleteOper = Depends(permission_checker('ops.operacoes', 'delete'))
 
 # Compor a operação (pendurar etapa, lotar militar) é permissão à parte de
@@ -73,8 +78,12 @@ DeleteOper = Depends(permission_checker('ops.operacoes', 'delete'))
 # ficava mais grosso que a UI que ele deveria sustentar.
 CreateEtapaOper = Depends(permission_checker('ops.operacoes.etapas', 'create'))
 DeleteEtapaOper = Depends(permission_checker('ops.operacoes.etapas', 'delete'))
+ViewMilitarOper = Depends(permission_checker('ops.operacoes.militar', 'view'))
 CreateMilitarOper = Depends(
     permission_checker('ops.operacoes.militar', 'create')
+)
+UpdateMilitarOper = Depends(
+    permission_checker('ops.operacoes.militar', 'update')
 )
 DeleteMilitarOper = Depends(
     permission_checker('ops.operacoes.militar', 'delete')
@@ -281,6 +290,16 @@ async def list_operacoes(
     summary='Criar operação',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[OperacaoListItem],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': 'Cidade inválida.',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': 'Já existe operação com esse nome na unidade.',
+        },
+    },
 )
 async def create_operacao(
     payload: OperacaoCreate,
@@ -288,6 +307,10 @@ async def create_operacao(
     active_org: ActiveOrg,
     user: Annotated[User, CreateOper],
 ):
+    """Abre uma operação na organização ativa; exige `ops.operacoes.create`.
+
+    O número é sequencial por organização e atribuído aqui.
+    """
     # `numero` é max+1 por org: creates concorrentes podem colidir no
     # uq_operacao_uae_numero — nesse caso recalcula e tenta de novo.
     tentativas = 3
@@ -309,6 +332,7 @@ async def create_operacao(
             created_by=user.id,
             documento_referencia=payload.documento_referencia,
             obs=payload.obs,
+            valor_diarias=payload.valor_diarias,
         )
         session.add(op)
         try:
@@ -340,11 +364,85 @@ async def create_operacao(
 # --------------------------------------------------------------------------- #
 # Detalhe (KPIs + esforço + pau de sebo)
 # --------------------------------------------------------------------------- #
+async def _sebo(
+    session: AsyncSession, in_op
+) -> tuple[list[SeboRow], list[SeboFuncao]]:
+    """Horas por tripulante na operação: somadas e por função."""
+    sebo_result = await session.execute(
+        select(
+            TripEtapa.trip_id,
+            TripEtapa.func,
+            TripEtapa.func_bordo,
+            User.p_g,
+            User.nome_guerra,
+            Tripulante.oper,
+            Tripulante.func.label('func_cadastro'),
+            User.antiguidade.label('antiguidade'),
+            sql_func.coalesce(sql_func.sum(Etapa.tvoo), 0).label('horas'),
+            sql_func.count(distinct(Etapa.id)).label('etapas'),
+            sql_func.max(Etapa.data).label('ult_voo'),
+        )
+        .join(Etapa, Etapa.id == TripEtapa.etapa_id)
+        .join(Tripulante, Tripulante.id == TripEtapa.trip_id)
+        .join(User, User.id == Tripulante.user_id)
+        .where(in_op)
+        .group_by(
+            TripEtapa.trip_id,
+            TripEtapa.func,
+            TripEtapa.func_bordo,
+            Tripulante.id,
+            User.id,
+        )
+    )
+    sebo_rows = sebo_result.all()
+    sebo = [
+        SeboRow(
+            trip_id=trip_id,
+            nome=f'{d["militar"].p_g} {d["militar"].nome_guerra}',
+            p_g=d['militar'].p_g,
+            nome_guerra=d['militar'].nome_guerra,
+            oper=d['militar'].oper,
+            func=max(
+                d['funcs'],
+                key=lambda func, d=d: (
+                    d['funcs'][func],
+                    func == d['militar'].func_cadastro,
+                    func,
+                ),
+            ),
+            etapas=d['etapas'],
+            horas=d['horas'],
+        )
+        for trip_id, d in _ranking_sebo(sebo_rows)
+    ]
+    sebo_funcoes = [
+        SeboFuncao(
+            func=func,
+            militares=[
+                SeboFuncaoRow(
+                    trip_id=trip_id,
+                    p_g=d['militar'].p_g,
+                    nome_guerra=d['militar'].nome_guerra,
+                    oper=d['militar'].oper,
+                    antiguidade=d['militar'].antiguidade,
+                    etapas=d['etapas'],
+                    horas=d['horas'],
+                    posicoes=d['posicoes'],
+                )
+                for trip_id, d in _ranking_sebo(
+                    r for r in sebo_rows if r.func == func
+                )
+            ],
+        )
+        for func in sorted({r.func for r in sebo_rows})
+    ]
+    return sebo, sebo_funcoes
+
+
 @router.get(
     '/{op_id}',
     summary='Obter operação',
     response_model=ApiResponse[OperacaoDetail],
-    dependencies=[ViewOper],
     responses={
         HTTPStatus.NOT_FOUND: {
             'model': ApiErrorResponse,
@@ -352,10 +450,16 @@ async def create_operacao(
         },
     },
 )
-async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
+async def get_operacao(
+    op_id: int,
+    session: Session,
+    active_org: ActiveOrg,
+    user: Annotated[User, ViewOper],
+):
     """Dados da operação e os totais das etapas associadas a ela.
 
-    Só operações da organização ativa; exige `ops.operacoes.view`.
+    Só operações da organização ativa; exige `ops.operacoes.view`. Sem
+    `ops.operacoes.sebo.view`, `sebo` e `sebo_funcoes` vêm nulos.
 
     `sebo` traz as horas por tripulante na operação: mais horas primeiro;
     com as mesmas horas, quem está há mais tempo sem voar na operação e, no
@@ -473,75 +577,11 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
         total_horas=sum(r.horas for r in esforco_rows),
     )
 
-    # Pau de sebo: uma linha por tripulante, função e posição a bordo
-    sebo_result = await session.execute(
-        select(
-            TripEtapa.trip_id,
-            TripEtapa.func,
-            TripEtapa.func_bordo,
-            User.p_g,
-            User.nome_guerra,
-            Tripulante.oper,
-            Tripulante.func.label('func_cadastro'),
-            User.antiguidade.label('antiguidade'),
-            sql_func.coalesce(sql_func.sum(Etapa.tvoo), 0).label('horas'),
-            sql_func.count(distinct(Etapa.id)).label('etapas'),
-            sql_func.max(Etapa.data).label('ult_voo'),
-        )
-        .join(Etapa, Etapa.id == TripEtapa.etapa_id)
-        .join(Tripulante, Tripulante.id == TripEtapa.trip_id)
-        .join(User, User.id == Tripulante.user_id)
-        .where(in_op)
-        .group_by(
-            TripEtapa.trip_id,
-            TripEtapa.func,
-            TripEtapa.func_bordo,
-            Tripulante.id,
-            User.id,
-        )
-    )
-    sebo_rows = sebo_result.all()
-    sebo = [
-        SeboRow(
-            trip_id=trip_id,
-            nome=f'{d["militar"].p_g} {d["militar"].nome_guerra}',
-            p_g=d['militar'].p_g,
-            nome_guerra=d['militar'].nome_guerra,
-            oper=d['militar'].oper,
-            func=max(
-                d['funcs'],
-                key=lambda func, d=d: (
-                    d['funcs'][func],
-                    func == d['militar'].func_cadastro,
-                    func,
-                ),
-            ),
-            etapas=d['etapas'],
-            horas=d['horas'],
-        )
-        for trip_id, d in _ranking_sebo(sebo_rows)
-    ]
-    sebo_funcoes = [
-        SeboFuncao(
-            func=func,
-            militares=[
-                SeboFuncaoRow(
-                    trip_id=trip_id,
-                    p_g=d['militar'].p_g,
-                    nome_guerra=d['militar'].nome_guerra,
-                    oper=d['militar'].oper,
-                    antiguidade=d['militar'].antiguidade,
-                    etapas=d['etapas'],
-                    horas=d['horas'],
-                    posicoes=d['posicoes'],
-                )
-                for trip_id, d in _ranking_sebo(
-                    r for r in sebo_rows if r.func == func
-                )
-            ],
-        )
-        for func in sorted({r.func for r in sebo_rows})
-    ]
+    sebo = sebo_funcoes = None
+    if await has_org_permission(
+        user, session, active_org, 'ops.operacoes.sebo', 'view'
+    ):
+        sebo, sebo_funcoes = await _sebo(session, in_op)
 
     detail = OperacaoDetail(
         id=op.id,
@@ -555,6 +595,8 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
         data_fim=op.data_fim,
         dias=_dias(op.data_inicio, op.data_fim),
         obs=op.obs,
+        valor_diarias=op.valor_diarias,
+        redop_referencia=op.redop_referencia,
         created_at=op.created_at,
         kpis=kpis,
         esforco=esforco,
@@ -568,15 +610,39 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
 # Editar / excluir
 # --------------------------------------------------------------------------- #
 @router.put(
-    '/{op_id}', summary='Atualizar operação', response_model=ApiResponse[None]
+    '/{op_id}',
+    summary='Atualizar operação',
+    response_model=ApiResponse[None],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Término antes do início, cidade inválida ou '
+                'etapa associada que ficaria fora do período.'
+            ),
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': 'Já existe operação com esse nome na unidade.',
+        },
+    },
 )
 async def update_operacao(
     op_id: int,
     payload: OperacaoUpdate,
     session: Session,
     active_org: ActiveOrg,
-    user: Annotated[User, CreateOper],
+    user: Annotated[User, UpdateOper],
 ):
+    """Altera só os campos enviados; exige `ops.operacoes.update`.
+
+    É também por aqui que se grava a hora de referência do REDOP. Nulo limpa
+    os campos opcionais e é recusado nos demais.
+    """
     op = await _get_op(session, op_id, active_org)
     changes = payload.model_dump(exclude_unset=True)
 
@@ -612,8 +678,13 @@ async def update_operacao(
     for key, value in changes.items():
         old = getattr(op, key)
         if old != value:
-            before[key] = str(old) if hasattr(old, 'isoformat') else old
-            after[key] = str(value) if hasattr(value, 'isoformat') else value
+            # Data, hora e valor não cabem em JSON.
+            before[key] = (
+                old if isinstance(old, str | int | None) else str(old)
+            )
+            after[key] = (
+                value if isinstance(value, str | int | None) else str(value)
+            )
             setattr(op, key, value)
 
     try:
@@ -719,9 +790,20 @@ async def list_etapas(op_id: int, session: Session, active_org: ActiveOrg):
     '/{op_id}/candidatas',
     summary='Listar etapas do período ainda fora da operação',
     response_model=ApiResponse[list[EtapaCandidata]],
-    dependencies=[ViewOper],
+    dependencies=[CreateEtapaOper],
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+    },
 )
 async def list_candidatas(op_id: int, session: Session, active_org: ActiveOrg):
+    """Etapas da organização ativa que podem ser associadas à operação.
+
+    Exige `ops.operacoes.etapas.create`, a mesma permissão de associar. Traz
+    também as que já estão em outra operação, com `bloqueada`.
+    """
     op = await _get_op(session, op_id, active_org)
     # Só etapas de missões da org ativa (escopo via missão, já que
     # Etapa não tem `uae` próprio): evita listar voos de outra unidade.
@@ -885,9 +967,19 @@ async def desassociar_etapa(
     '/{op_id}/pessoal',
     summary='Listar militares de uma operação e seus períodos',
     response_model=ApiResponse[list[OperacaoPessoalOut]],
-    dependencies=[ViewOper],
+    dependencies=[ViewMilitarOper],
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+    },
 )
 async def list_pessoal(op_id: int, session: Session, active_org: ActiveOrg):
+    """Efetivo da operação, um item por período, pela data de ingresso.
+
+    Exige `ops.operacoes.militar.view`: a resposta traz dados pessoais.
+    """
     op = await _get_op(session, op_id, active_org)
     pessoal = (
         await session.scalars(
@@ -912,11 +1004,40 @@ def _erro_pessoal(exc: IntegrityError) -> HTTPException:
     )
 
 
+async def _exigir_da_unidade(
+    session: AsyncSession, user_id: int, active_org: str
+) -> None:
+    """Mesma resposta para militar inexistente: não revela o de outra org."""
+    if not await session.scalar(
+        select(User.id).where(User.id == user_id, User.unidade == active_org)
+    ):
+        raise HTTPException(
+            status_code=HTTPStatus.BAD_REQUEST,
+            detail='Usuário inválido',
+        )
+
+
 @router.post(
     '/{op_id}/pessoal',
     summary='Adicionar período de um militar a uma operação',
     status_code=HTTPStatus.CREATED,
     response_model=ApiResponse[OperacaoPessoalOut],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': 'Militar inexistente ou de outra organização.',
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': (
+                'O militar já tem período nesta operação que cruza este.'
+            ),
+        },
+    },
 )
 async def add_pessoal(
     op_id: int,
@@ -925,7 +1046,13 @@ async def add_pessoal(
     active_org: ActiveOrg,
     user: Annotated[User, CreateMilitarOper],
 ):
+    """Associa um militar da organização ativa à operação, num período.
+
+    Exige `ops.operacoes.militar.create`. O mesmo militar pode ter vários
+    períodos, desde que não se cruzem.
+    """
     op = await _get_op(session, op_id, active_org)
+    await _exigir_da_unidade(session, payload.user_id, active_org)
     conflito = await session.scalar(
         select(OperacaoPessoal).where(
             OperacaoPessoal.operacao_id == op.id,
@@ -976,6 +1103,25 @@ async def add_pessoal(
     '/{op_id}/pessoal/{pessoal_id}',
     summary='Atualizar período de um militar em uma operação',
     response_model=ApiResponse[None],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': 'Militar inexistente ou de outra organização.',
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Operação inexistente ou de outra organização, '
+                'ou período que não é dela.'
+            ),
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': (
+                'O militar já tem período nesta operação que cruza este.'
+            ),
+        },
+    },
 )
 async def update_pessoal(
     op_id: int,
@@ -983,8 +1129,13 @@ async def update_pessoal(
     payload: OperacaoPessoalIn,
     session: Session,
     active_org: ActiveOrg,
-    user: Annotated[User, CreateMilitarOper],
+    user: Annotated[User, UpdateMilitarOper],
 ):
+    """Substitui os dados do período; exige `ops.operacoes.militar.update`.
+
+    Trocar o militar só por outro da organização ativa. Quem já estava e foi
+    transferido de unidade continua editável.
+    """
     op = await _get_op(session, op_id, active_org)
     pessoa = await session.scalar(
         select(OperacaoPessoal).where(
@@ -997,6 +1148,9 @@ async def update_pessoal(
             status_code=HTTPStatus.NOT_FOUND,
             detail='Pessoa não encontrada nesta operação',
         )
+    # Só na troca: quem já estava e foi transferido continua editável.
+    if payload.user_id != pessoa.user_id:
+        await _exigir_da_unidade(session, payload.user_id, active_org)
     conflito = await session.scalar(
         select(OperacaoPessoal).where(
             OperacaoPessoal.operacao_id == op.id,

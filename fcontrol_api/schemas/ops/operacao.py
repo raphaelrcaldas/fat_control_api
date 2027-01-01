@@ -1,14 +1,31 @@
 """Schemas do módulo Operações / Manobras / Exercícios."""
 
 from datetime import date, datetime, time
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
+from fcontrol_api.schemas.ops.redop import HoraZulu
 from fcontrol_api.schemas.users import UserPublic
 
 OperTipo = Literal['operacao', 'manobra', 'exercicio']
 OperStatus = Literal['planejada', 'andamento', 'encerrada', 'cancelada']
+ValorDiarias = Annotated[
+    Decimal,
+    Field(
+        ge=0,
+        max_digits=14,
+        decimal_places=2,
+        description='Valor alocado para as diárias, em reais',
+    ),
+]
 
 
 # --------------------------------------------------------------------------- #
@@ -23,6 +40,7 @@ class OperacaoCreate(BaseModel):
     status: OperStatus = 'planejada'
     documento_referencia: str | None = Field(default=None, max_length=100)
     obs: str | None = None
+    valor_diarias: ValorDiarias | None = None
 
     @model_validator(mode='after')
     def _periodo(self) -> 'OperacaoCreate':
@@ -40,6 +58,11 @@ class OperacaoUpdate(BaseModel):
     status: OperStatus | None = None
     documento_referencia: str | None = Field(default=None, max_length=100)
     obs: str | None = None
+    valor_diarias: ValorDiarias | None = None
+    redop_referencia: HoraZulu | None = Field(
+        default=None,
+        description='Hora de referência do REDOP, em Zulu (UTC), sem fuso',
+    )
 
     @model_validator(mode='after')
     def _sem_null_explicito(self) -> 'OperacaoUpdate':
@@ -246,18 +269,36 @@ class SeboFuncao(BaseModel):
 
 class OperacaoDetail(OperacaoResumo):
     obs: str | None
+    valor_diarias: Decimal | None = Field(
+        description=(
+            'Valor alocado para as diárias, em reais; nulo se não informado'
+        )
+    )
+    redop_referencia: time | None = Field(
+        description=(
+            'Hora de referência do REDOP, em Zulu (UTC); nula se nunca foi '
+            'escolhida'
+        )
+    )
     created_at: datetime
     kpis: OperacaoKpis
     esforco: EsforcoBloco
-    sebo: list[SeboRow] = Field(
-        description='Horas por tripulante, somando as funções'
-    )
-    sebo_funcoes: list[SeboFuncao] = Field(
+    sebo: list[SeboRow] | None = Field(
         description=(
-            'Horas por tripulante em cada função; quem voou em duas aparece '
-            'nas duas'
+            'Horas por tripulante, somando as funções; nulo para quem não '
+            'pode ver o pau de sebo'
         )
     )
+    sebo_funcoes: list[SeboFuncao] | None = Field(
+        description=(
+            'Horas por tripulante em cada função; quem voou em duas aparece '
+            'nas duas. Nulo para quem não pode ver o pau de sebo'
+        )
+    )
+
+    @field_serializer('valor_diarias')
+    def _valor_como_numero(self, v: Decimal | None) -> float | None:
+        return None if v is None else float(v)
 
 
 class OperacaoEtapaRow(BaseModel):

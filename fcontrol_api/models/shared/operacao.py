@@ -7,7 +7,8 @@ Vínculo Operação→Etapa é 1:N: a FK `operacao_id` vive em `Etapa`
 (uma etapa pertence a no máximo uma operação).
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
 
 from sqlalchemy import (
     CheckConstraint,
@@ -15,8 +16,10 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Numeric,
     String,
     Text,
+    Time,
     UniqueConstraint,
     func,
 )
@@ -75,6 +78,14 @@ class Operacao(Base):
         String(100), nullable=True, default=None
     )
     obs: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    # Hora de referência do REDOP, em Zulu como a das etapas.
+    redop_referencia: Mapped[time | None] = mapped_column(
+        Time, nullable=True, default=None
+    )
+    # Valor alocado para as diárias; nulo é não informado, não zero.
+    valor_diarias: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 2), nullable=True, default=None
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

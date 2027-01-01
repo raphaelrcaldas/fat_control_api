@@ -8,6 +8,7 @@ from fcontrol_api.routers.ops import (
     om_etiquetas,
     operacoes,
     quads,
+    redop,
     tripulantes,
 )
 
@@ -21,4 +22,5 @@ router.include_router(om_etiquetas.router)
 router.include_router(om.router)
 router.include_router(operacoes.router)
 router.include_router(quads.router)
+router.include_router(redop.router)
 router.include_router(tripulantes.router)

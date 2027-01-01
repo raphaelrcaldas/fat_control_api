@@ -85,9 +85,12 @@ async def oper_writer_token(make_perm_token):
         [
             ('ops.operacoes', 'view'),
             ('ops.operacoes', 'create'),
+            ('ops.operacoes', 'update'),
             ('ops.operacoes.etapas', 'create'),
             ('ops.operacoes.etapas', 'delete'),
+            ('ops.operacoes.militar', 'view'),
             ('ops.operacoes.militar', 'create'),
+            ('ops.operacoes.militar', 'update'),
             ('ops.operacoes.militar', 'delete'),
         ],
         role_name='oper_writer',
