@@ -48,9 +48,11 @@ from fcontrol_api.schemas.ops.operacao import (
     OperacaoPessoalOut,
     OperacaoTabCounts,
     OperacaoUpdate,
+    SeboFuncao,
+    SeboFuncaoRow,
     SeboRow,
 )
-from fcontrol_api.schemas.response import ApiResponse
+from fcontrol_api.schemas.response import ApiErrorResponse, ApiResponse
 from fcontrol_api.schemas.users import UserPublic
 from fcontrol_api.security import ActiveOrg, permission_checker
 from fcontrol_api.services.logs import log_user_action
@@ -107,6 +109,38 @@ async def _get_op(
             detail='Operação não encontrada',
         )
     return op
+
+
+def _ranking_sebo(rows) -> list[tuple[int, dict]]:
+    """Soma as linhas por tripulante e ordena: mais horas primeiro; no empate,
+    o último voo mais distante na operação e, no mesmo dia, o mais antigo."""
+    por_trip: dict[int, dict] = {}
+    for r in rows:
+        d = por_trip.setdefault(
+            r.trip_id,
+            {
+                'militar': r,
+                'horas': 0,
+                'etapas': 0,
+                'funcs': {},
+                'posicoes': {},
+                'ult_voo': r.ult_voo,
+            },
+        )
+        d['horas'] += r.horas
+        d['etapas'] += r.etapas
+        d['funcs'][r.func] = d['funcs'].get(r.func, 0) + r.etapas
+        d['posicoes'][r.func_bordo] = r.horas
+        d['ult_voo'] = max(d['ult_voo'], r.ult_voo)
+    return sorted(
+        por_trip.items(),
+        key=lambda item: (
+            -item[1]['horas'],
+            item[1]['ult_voo'],
+            item[1]['militar'].antiguidade,
+            item[0],
+        ),
+    )
 
 
 def _erro_operacao(exc: IntegrityError) -> HTTPException:
@@ -311,8 +345,24 @@ async def create_operacao(
     summary='Obter operação',
     response_model=ApiResponse[OperacaoDetail],
     dependencies=[ViewOper],
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+    },
 )
 async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
+    """Dados da operação e os totais das etapas associadas a ela.
+
+    Só operações da organização ativa; exige `ops.operacoes.view`.
+
+    `sebo` traz as horas por tripulante na operação: mais horas primeiro;
+    com as mesmas horas, quem está há mais tempo sem voar na operação e, no
+    mesmo dia, o mais antigo. Nele, as horas somam todas as funções do
+    tripulante; `sebo_funcoes` traz o mesmo ranking dentro de cada função,
+    com as horas por posição a bordo.
+    """
     op = await _get_op(session, op_id, active_org)
     etapa_ids = _etapa_ids_subq(op.id)
     in_op = Etapa.id.in_(etapa_ids)
@@ -423,15 +473,20 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
         total_horas=sum(r.horas for r in esforco_rows),
     )
 
-    # Pau de sebo (por tripulante, função predominante)
-    sebo_rows = await session.execute(
+    # Pau de sebo: uma linha por tripulante, função e posição a bordo
+    sebo_result = await session.execute(
         select(
             TripEtapa.trip_id,
             TripEtapa.func,
+            TripEtapa.func_bordo,
             User.p_g,
             User.nome_guerra,
-            sql_func.coalesce(sql_func.sum(Etapa.tvoo), 0),
-            sql_func.count(distinct(Etapa.id)),
+            Tripulante.oper,
+            Tripulante.func.label('func_cadastro'),
+            User.antiguidade.label('antiguidade'),
+            sql_func.coalesce(sql_func.sum(Etapa.tvoo), 0).label('horas'),
+            sql_func.count(distinct(Etapa.id)).label('etapas'),
+            sql_func.max(Etapa.data).label('ult_voo'),
         )
         .join(Etapa, Etapa.id == TripEtapa.etapa_id)
         .join(Tripulante, Tripulante.id == TripEtapa.trip_id)
@@ -440,31 +495,53 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
         .group_by(
             TripEtapa.trip_id,
             TripEtapa.func,
-            User.p_g,
-            User.nome_guerra,
+            TripEtapa.func_bordo,
+            Tripulante.id,
+            User.id,
         )
     )
-    by_trip: dict[int, dict] = {}
-    for trip_id, func, p_g, ng, horas_t, et_t in sebo_rows.all():
-        d = by_trip.setdefault(
-            trip_id,
-            {'nome': f'{p_g} {ng}', 'horas': 0, 'etapas': 0, 'funcs': {}},
-        )
-        d['horas'] += horas_t
-        d['etapas'] += et_t
-        d['funcs'][func] = d['funcs'].get(func, 0) + et_t
-
+    sebo_rows = sebo_result.all()
     sebo = [
         SeboRow(
             trip_id=trip_id,
-            nome=d['nome'],
-            func=max(d['funcs'], key=d['funcs'].get),
+            nome=f'{d["militar"].p_g} {d["militar"].nome_guerra}',
+            p_g=d['militar'].p_g,
+            nome_guerra=d['militar'].nome_guerra,
+            oper=d['militar'].oper,
+            func=max(
+                d['funcs'],
+                key=lambda func, d=d: (
+                    d['funcs'][func],
+                    func == d['militar'].func_cadastro,
+                    func,
+                ),
+            ),
             etapas=d['etapas'],
             horas=d['horas'],
         )
-        for trip_id, d in by_trip.items()
+        for trip_id, d in _ranking_sebo(sebo_rows)
     ]
-    sebo.sort(key=lambda s: s.horas, reverse=True)
+    sebo_funcoes = [
+        SeboFuncao(
+            func=func,
+            militares=[
+                SeboFuncaoRow(
+                    trip_id=trip_id,
+                    p_g=d['militar'].p_g,
+                    nome_guerra=d['militar'].nome_guerra,
+                    oper=d['militar'].oper,
+                    antiguidade=d['militar'].antiguidade,
+                    etapas=d['etapas'],
+                    horas=d['horas'],
+                    posicoes=d['posicoes'],
+                )
+                for trip_id, d in _ranking_sebo(
+                    r for r in sebo_rows if r.func == func
+                )
+            ],
+        )
+        for func in sorted({r.func for r in sebo_rows})
+    ]
 
     detail = OperacaoDetail(
         id=op.id,
@@ -482,6 +559,7 @@ async def get_operacao(op_id: int, session: Session, active_org: ActiveOrg):
         kpis=kpis,
         esforco=esforco,
         sebo=sebo,
+        sebo_funcoes=sebo_funcoes,
     )
     return success_response(data=detail)
 

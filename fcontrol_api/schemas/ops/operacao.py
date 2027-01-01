@@ -148,41 +148,100 @@ class OperacaoKpis(BaseModel):
     em branco (``peso = 0``) não entram nas quantidades de heavy/CDS.
     """
 
-    horas: int  # Σ tvoo (min)
-    etapas: int
-    anv: int  # matrículas distintas
-    pax: int
-    carga: int  # carga transportada (kg)
-    comb: int  # combustível consumido (L)
-    lub: float  # lubrificante consumido (L) — decimal de uma casa na origem
-    missoes: int  # missões distintas
-    modelos: int  # modelos de aeronave distintos
-    pqd: int  # paraquedistas lançados
-    comb_transf: int  # combustível transferido em REVO (L)
-    heavy_qtd: int  # cargas heavy lançadas
-    cds_qtd: int  # cargas CDS lançadas
-    peso_lancado: int  # peso total de cargas lançadas (kg)
+    horas: int = Field(description='Tempo de voo das etapas, em minutos')
+    etapas: int = Field(description='Etapas associadas')
+    anv: int = Field(description='Aeronaves distintas')
+    pax: int = Field(description='Passageiros transportados')
+    carga: int = Field(description='Carga transportada, em kg')
+    comb: int = Field(description='Combustível consumido, em litros')
+    lub: float = Field(description='Lubrificante consumido, em litros')
+    missoes: int = Field(description='Missões distintas')
+    modelos: int = Field(
+        description='Modelos de aeronave distintos, sem simulador'
+    )
+    pqd: int = Field(description='Paraquedistas lançados')
+    comb_transf: int = Field(
+        description='Combustível transferido em voo (REVO), em litros'
+    )
+    heavy_qtd: int = Field(description='Cargas heavy lançadas')
+    cds_qtd: int = Field(description='Cargas CDS lançadas')
+    peso_lancado: int = Field(
+        description='Peso total das cargas lançadas, em kg'
+    )
 
 
 class EsforcoRow(BaseModel):
     esf_aer_id: int
     descricao: str
-    etapas: int
-    horas: int  # Σ OIEtapa.tvoo (min)
+    etapas: int = Field(description='Etapas com esse esforço aéreo')
+    horas: int = Field(
+        description='Tempo de voo nesse esforço aéreo, em minutos'
+    )
 
 
 class EsforcoBloco(BaseModel):
     rows: list[EsforcoRow]
-    total_etapas: int
-    total_horas: int
+    total_etapas: int = Field(
+        description='Soma das linhas: etapa com dois esforços conta duas vezes'
+    )
+    total_horas: int = Field(description='Soma das linhas, em minutos')
 
 
-class SeboRow(BaseModel):
-    trip_id: int
-    nome: str
-    func: str  # função predominante (PIL/COP/MEC/LOA/CMG)
-    etapas: int
-    horas: int  # Σ tvoo (min)
+class SeboMilitar(BaseModel):
+    trip_id: int = Field(description='Id do tripulante')
+    p_g: str = Field(description='Sigla do posto ou graduação atual')
+    nome_guerra: str = Field(description='Nome de guerra')
+    oper: str = Field(
+        description=(
+            'Operacionalidade atual, não a da época: in (instrutor), op '
+            '(operacional), ba (básico) ou al (aluno)'
+        )
+    )
+
+
+class SeboRow(SeboMilitar):
+    """Tripulante com o voado na operação em todas as funções."""
+
+    nome: str = Field(
+        description='Posto e nome de guerra; prefira p_g e nome_guerra'
+    )
+    func: str = Field(
+        description=(
+            'Código da função com mais etapas voadas na operação; no empate, '
+            'a do cadastro'
+        )
+    )
+    etapas: int = Field(
+        description='Etapas voadas na operação, em todas as funções'
+    )
+    horas: int = Field(
+        description=(
+            'Tempo de voo na operação, em todas as funções, em minutos'
+        )
+    )
+
+
+class SeboFuncaoRow(SeboMilitar):
+    """Tripulante com o voado na operação numa função."""
+
+    antiguidade: int = Field(
+        description='Posição por antiguidade; menor é mais antigo'
+    )
+    etapas: int = Field(description='Etapas voadas nessa função')
+    horas: int = Field(description='Tempo de voo nessa função, em minutos')
+    posicoes: dict[str, int] = Field(
+        description=(
+            'Tempo de voo, em minutos, por posição a bordo (ex.: 1P, 2P, '
+            'IN, AL); só as posições em que voou'
+        )
+    )
+
+
+class SeboFuncao(BaseModel):
+    func: str = Field(description='Código da função exercida a bordo')
+    militares: list[SeboFuncaoRow] = Field(
+        description='Quem voou nessa função, na ordem do pau de sebo'
+    )
 
 
 class OperacaoDetail(OperacaoResumo):
@@ -190,7 +249,15 @@ class OperacaoDetail(OperacaoResumo):
     created_at: datetime
     kpis: OperacaoKpis
     esforco: EsforcoBloco
-    sebo: list[SeboRow]
+    sebo: list[SeboRow] = Field(
+        description='Horas por tripulante, somando as funções'
+    )
+    sebo_funcoes: list[SeboFuncao] = Field(
+        description=(
+            'Horas por tripulante em cada função; quem voou em duas aparece '
+            'nas duas'
+        )
+    )
 
 
 class OperacaoEtapaRow(BaseModel):
