@@ -11,6 +11,7 @@ from pydantic import (
 )
 
 from fcontrol_api.schemas.users import ANTIGUIDADE_DESC
+from fcontrol_api.utils.path_ids import INTEGER_MAX, SMALLINT_MAX
 
 # Janela da data de uma etapa: de 2020 ate hoje no dia UTC.
 #
@@ -26,6 +27,9 @@ from fcontrol_api.schemas.users import ANTIGUIDADE_DESC
 # janela de data — dado fantasma que ninguem audita. O `min`/`max` do
 # `<input type="date">` fecha so a porta do navegador.
 ETAPA_ANO_MIN = 2020
+
+# Matricula nao tem caractere de controle; o NUL derruba a consulta (500)
+SEM_CONTROLE = r'^[^\x00-\x1f\x7f-\x9f]*$'
 
 
 def validar_data_etapa(valor: date) -> date:
@@ -55,9 +59,9 @@ class EtapaBase(BaseModel):
     dep: time
     arr: time
     tvoo: int = Field(ge=5)
-    anv: str = Field(max_length=4)
+    anv: str = Field(max_length=4, pattern=SEM_CONTROLE)
     pousos: int = Field(ge=0, le=32767)
-    tow: int | None = Field(None, gt=0)
+    tow: int | None = Field(None, gt=0, le=INTEGER_MAX)
     pax: int | None = Field(None, ge=0, le=32767)
     carga: int | None = Field(None, ge=0, le=32767)
     comb: int | None = Field(None, gt=0, le=32767)
@@ -250,7 +254,8 @@ class MissaoComEtapasDetailOut(BaseModel):
 class TripEtapaIn(BaseModel):
     """Tripulante a vincular em uma etapa."""
 
-    trip_id: int
+    # Faixa da coluna: fora dela o asyncpg estoura (500)
+    trip_id: int = Field(ge=-INTEGER_MAX - 1, le=INTEGER_MAX)
     func: str
     func_bordo: str
 
@@ -280,8 +285,9 @@ def _check_tripulantes(tripulantes: list[TripEtapaIn]) -> None:
 class OIEtapaIn(BaseModel):
     """Ordem de Instrucao a vincular em uma etapa."""
 
-    esf_aer_id: int
-    tipo_missao_id: int
+    # Faixa das colunas (SMALLINT)
+    esf_aer_id: int = Field(ge=-SMALLINT_MAX - 1, le=SMALLINT_MAX)
+    tipo_missao_id: int = Field(ge=-SMALLINT_MAX - 1, le=SMALLINT_MAX)
     reg: str = Field(pattern=r'^[dnv]$')
     tvoo: int = Field(gt=0, le=32767)
 
@@ -483,9 +489,9 @@ class EtapaUpdate(BaseModel):
     dep: time | None = None
     arr: time | None = None
     tvoo: int | None = Field(None, ge=5)
-    anv: str | None = Field(None, max_length=4)
+    anv: str | None = Field(None, max_length=4, pattern=SEM_CONTROLE)
     pousos: int | None = Field(None, ge=0, le=32767)
-    tow: int | None = Field(None, gt=0)
+    tow: int | None = Field(None, gt=0, le=INTEGER_MAX)
     pax: int | None = Field(None, ge=0, le=32767)
     carga: int | None = Field(None, ge=0, le=32767)
     comb: int | None = Field(None, gt=0, le=32767)

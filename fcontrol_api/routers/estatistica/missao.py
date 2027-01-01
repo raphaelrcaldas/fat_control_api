@@ -1,6 +1,5 @@
 from datetime import date, time
 from http import HTTPStatus
-from itertools import combinations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -32,7 +31,6 @@ from fcontrol_api.security import (
 from fcontrol_api.services.etapas import (
     add_filhos_etapa,
     assert_anv_simulador_consistency,
-    assert_no_anv_collision,
     assert_no_internal_anv_collision,
     assert_no_internal_trip_collision,
     assert_no_trip_collision,
@@ -43,6 +41,10 @@ from fcontrol_api.services.etapas import (
     fetch_trip_data,
     find_collision,
     limpar_filhos_de_etapas,
+)
+from fcontrol_api.services.etapas_cadastro import (
+    coletar_erros,
+    inserir_etapas,
 )
 from fcontrol_api.utils.path_ids import SMALLINT_MAX, path_id
 from fcontrol_api.utils.responses import success_response
@@ -165,91 +167,17 @@ async def create_missao_with_etapas(
     persistido. tvoo eh Computed em SQL — nao enviamos no
     insert; o banco calcula via (arr - dep).
     """
-    if not data.is_simulador:
-        # Verificar colisao entre etapas do proprio payload.
-        for idx_a, idx_b in combinations(range(len(data.etapas)), 2):
-            ea, eb = data.etapas[idx_a], data.etapas[idx_b]
-            if ea.anv != eb.anv or ea.data != eb.data:
-                continue
-            start_a = ea.dep.hour * 60 + ea.dep.minute
-            end_a = ea.arr.hour * 60 + ea.arr.minute
-            if end_a == 0 and start_a > 0:
-                end_a = 1440
-            start_b = eb.dep.hour * 60 + eb.dep.minute
-            end_b = eb.arr.hour * 60 + eb.arr.minute
-            if end_b == 0 and start_b > 0:
-                end_b = 1440
-            if start_a < end_b and start_b < end_a:
-                raise HTTPException(
-                    status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-                    detail=(
-                        f'etapa[{idx_a}] e etapa[{idx_b}]: '
-                        f'colisao de aeronave ({ea.anv}) '
-                        f'em {ea.data.isoformat()}'
-                    ),
-                )
-
-    # Colisao de tripulante entre etapas do proprio payload.
-    try:
-        assert_no_internal_trip_collision([
-            (
-                f'etapa[{i}]',
-                e.data,
-                [t.trip_id for t in e.tripulantes],
-                e.dep,
-                e.arr,
-            )
-            for i, e in enumerate(data.etapas)
-        ])
-    except ValueError as exc:
+    erros = await coletar_erros(
+        session,
+        etapas=data.etapas,
+        is_simulador=data.is_simulador,
+        active_org=active_org,
+    )
+    if erros:
         raise HTTPException(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
-
-    # Escopo do ALVO: o gate autoriza a acao, nao o tripulante cujo id
-    # veio no corpo. Em lote, antes do laco — uma query para todas as
-    # etapas do payload.
-    try:
-        await assert_tripulantes_da_org(
-            session,
-            trip_ids=[t.trip_id for e in data.etapas for t in e.tripulantes],
-            uae=active_org,
+            detail=erros[0],
         )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
-
-    for idx, etapa_in in enumerate(data.etapas):
-        try:
-            await assert_anv_simulador_consistency(
-                session,
-                pairs=[(etapa_in.anv, data.is_simulador)],
-            )
-            if not data.is_simulador:
-                await assert_no_anv_collision(
-                    session,
-                    data=etapa_in.data,
-                    anv=etapa_in.anv,
-                    dep=etapa_in.dep,
-                    arr=etapa_in.arr,
-                    active_org=active_org,
-                )
-            await assert_no_trip_collision(
-                session,
-                data=etapa_in.data,
-                dep=etapa_in.dep,
-                arr=etapa_in.arr,
-                trip_ids=[t.trip_id for t in etapa_in.tripulantes],
-                active_org=active_org,
-            )
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-                detail=f'etapa[{idx}]: {exc}',
-            ) from exc
 
     new_missao = Missao(
         titulo=data.titulo,
@@ -260,38 +188,7 @@ async def create_missao_with_etapas(
     session.add(new_missao)
     await session.flush()
 
-    for etapa_in in data.etapas:
-        etapa = Etapa(
-            missao_id=new_missao.id,
-            data=etapa_in.data,
-            origem=etapa_in.origem.upper(),
-            destino=etapa_in.destino.upper(),
-            dep=etapa_in.dep,
-            arr=etapa_in.arr,
-            anv=etapa_in.anv.upper(),
-            pousos=etapa_in.pousos,
-            tow=etapa_in.tow,
-            pax=etapa_in.pax,
-            carga=etapa_in.carga,
-            comb=etapa_in.comb,
-            lub=etapa_in.lub,
-            nivel=etapa_in.nivel,
-            sagem=etapa_in.sagem,
-            parte1=etapa_in.parte1,
-            obs=etapa_in.obs,
-        )
-        session.add(etapa)
-        await session.flush()
-
-        add_filhos_etapa(
-            session,
-            etapa.id,
-            tripulantes=etapa_in.tripulantes,
-            oi_etapas=etapa_in.oi_etapas,
-            pqd=etapa_in.pqd,
-            revo=etapa_in.revo,
-            heavy_cds=etapa_in.heavy_cds,
-        )
+    await inserir_etapas(session, new_missao.id, data.etapas)
 
     await session.commit()
     await session.refresh(new_missao)

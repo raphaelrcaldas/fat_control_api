@@ -28,6 +28,8 @@ from fcontrol_api.models.estatistica.etapa import (
     TripEtapa,
 )
 from fcontrol_api.models.shared.aeronaves import Aeronave
+from fcontrol_api.models.shared.tripulantes import Tripulante
+from fcontrol_api.models.shared.users import User
 from tests.factories import TripFactory, UserFactory
 
 pytestmark = pytest.mark.anyio
@@ -1198,3 +1200,101 @@ async def test_etapa_id_inexistente_ou_fora_da_faixa_404(
 
     assert response.status_code == HTTPStatus.NOT_FOUND
     assert response.json()['message'] == 'Etapa não encontrada'
+
+
+# ── POST with-etapas: qual erro a rota devolve quando ha varios ─────
+
+
+@pytest.mark.parametrize(
+    ('etapas', 'esperado'),
+    [
+        pytest.param(
+            [
+                ('2850', '08:30', '09:30', ['proprio']),
+                ('2850', '08:45', '09:45', ['proprio']),
+                ('2850', '09:00', '10:00', ['alheio']),
+            ],
+            'etapa[0] e etapa[1]: colisao de aeronave (2850) em 2025-03-10',
+            id='anv_interna_primeiro_par',
+        ),
+        pytest.param(
+            [
+                ('2850', '10:00', '11:00', ['proprio']),
+                ('2851', '10:30', '11:30', ['proprio', 'alheio']),
+            ],
+            'etapa[0] e etapa[1]: tripulante(s) em conflito de horario '
+            'em 2025-03-10 (trip_id: {proprio})',
+            id='trip_interna_antes_da_org',
+        ),
+        pytest.param(
+            [
+                ('2851', '08:30', '09:30', ['proprio']),
+                ('9990', '12:00', '13:00', ['alheio']),
+            ],
+            'Tripulante(s) nao encontrado(s): {alheio}',
+            id='org_antes_das_etapas',
+        ),
+        pytest.param(
+            [('9990', '08:30', '09:30', ['proprio'])],
+            'etapa[0]: Aeronave de simulador (9990) so pode ser usada '
+            'em missao de simulador.',
+            id='simulador_antes_do_banco',
+        ),
+        pytest.param(
+            [('2850', '08:30', '09:30', ['proprio'])],
+            'etapa[0]: Colisao de horario para a aeronave 2850: etapa '
+            '#{etapa} ja ocupa 08:00-09:00 em 2025-03-10.',
+            id='anv_antes_do_tripulante',
+        ),
+        pytest.param(
+            [
+                ('2851', '08:30', '09:30', ['proprio']),
+                ('9990', '12:00', '13:00', []),
+            ],
+            'etapa[0]: Colisao de tripulantes em 2025-03-10: {trig} '
+            '({nome}) ja escalado na etapa #{etapa} (2850) 08:00-09:00.',
+            id='ordem_das_etapas',
+        ),
+    ],
+)
+async def test_with_etapas_primeiro_erro(
+    client, session, token, anvs, trips, trip_de_outra_org, etapas, esperado
+):
+    proprio = trips[0]
+    missao = await _mk_missao(session)
+    etapa = await _mk_etapa(
+        session,
+        missao.id,
+        anv='2850',
+        dep=time(8),
+        arr=time(9),
+        trip_ids=[proprio],
+    )
+    trig, nome = (
+        await session.execute(
+            select(Tripulante.trig, User.nome_guerra)
+            .join(User, User.id == Tripulante.user_id)
+            .where(Tripulante.id == proprio)
+        )
+    ).one()
+    await session.commit()
+    ids = {'proprio': proprio, 'alheio': trip_de_outra_org}
+
+    resp = await client.post(
+        f'{MISSAO_URL}with-etapas',
+        headers=_auth(token),
+        json={
+            'titulo': None,
+            'obs': None,
+            'is_simulador': False,
+            'etapas': [
+                _pl_etapa(anv, dep, arr, trips=[ids[t] for t in quem])
+                for anv, dep, arr, quem in etapas
+            ],
+        },
+    )
+
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert resp.json()['message'] == esperado.format(
+        **ids, etapa=etapa.id, trig=trig, nome=nome
+    )

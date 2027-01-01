@@ -19,6 +19,7 @@ from fcontrol_api.exceptions import (
     http_exception_handler,
     validation_exception_handler,
 )
+from fcontrol_api.mcp_server.sob_demanda import McpSobDemanda
 from fcontrol_api.middlewares import middleware_stack
 
 mark('app.py: middlewares imported')
@@ -68,6 +69,10 @@ app.add_middleware(
     # de etapas em Excel); sem isso o header nao e visivel cross-origin.
     expose_headers=['Content-Disposition'],
 )
+
+# Por último para ficar por fora de tudo: `/mcp` tem autenticação própria e
+# não passa pelo CORS nem pelo JWT do login.
+app.add_middleware(McpSobDemanda)
 
 app.include_router(routers.router)
 setup_openapi(app)

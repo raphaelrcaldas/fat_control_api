@@ -12,9 +12,22 @@ from sqlalchemy.future import select
 
 from fcontrol_api.models.security.logs import UserActionLog
 from fcontrol_api.models.shared.users import User
-from fcontrol_api.security import verify_password
+from fcontrol_api.security import create_access_token, verify_password
 
 pytestmark = pytest.mark.anyio
+
+MSG_SENHA_JA_DEFINIDA = (
+    'A senha já foi definida. Entre novamente com ela ou peça a '
+    'redefinição ao administrador.'
+)
+
+
+def _token_primeiro_acesso(user_id: int) -> str:
+    return create_access_token({
+        'user_id': user_id,
+        'app_client': 'test-client',
+        'first_login': True,
+    })
 
 
 async def test_change_pwd_success(client, token, users, session):
@@ -22,6 +35,8 @@ async def test_change_pwd_success(client, token, users, session):
     Testa que um usuário pode mudar sua própria senha com sucesso.
     """
     user, _ = users
+    user.first_login = True
+    await session.commit()
 
     response = await client.post(
         '/users/change-pwd',
@@ -82,18 +97,15 @@ async def test_change_pwd_updates_first_login_flag(
     assert 'password' not in log.after
 
 
-async def test_change_pwd_already_false_no_change_log(
-    client, token, users, session
+async def test_change_pwd_apos_primeiro_acesso_forbidden(
+    client, users, session
 ):
-    """Trocar a senha com first_login já False não é uma transição.
-
-    O handler só considera "mudança" quando `first_login_before is not
-    False`; sem transição, o log 'change-pwd' é gravado com before e after
-    None — em vez de repetir {'first_login': False} nos dois lados.
-    """
+    """Vale a flag do banco: o token ainda diz first_login, o banco não."""
     user, _ = users
     user.first_login = False
     await session.commit()
+    hash_antes = user.password
+    token = _token_primeiro_acesso(user.id)
 
     response = await client.post(
         '/users/change-pwd',
@@ -101,21 +113,47 @@ async def test_change_pwd_already_false_no_change_log(
         json={'new_pwd': 'NewPass123!'},
     )
 
-    assert response.status_code == HTTPStatus.OK
+    assert response.status_code == HTTPStatus.FORBIDDEN
+    assert response.json()['message'] == MSG_SENHA_JA_DEFINIDA
+
+    await session.refresh(user)
+    assert user.password == hash_antes
 
     log = await session.scalar(
-        select(UserActionLog)
-        .where(
+        select(UserActionLog).where(
             UserActionLog.resource == 'users',
             UserActionLog.resource_id == user.id,
             UserActionLog.action == 'change-pwd',
         )
-        .order_by(UserActionLog.id.desc())
+    )
+    assert log is None
+
+
+async def test_change_pwd_segunda_troca_forbidden(client, users, session):
+    """O mesmo token não troca a senha duas vezes."""
+    user, _ = users
+    user.first_login = True
+    await session.commit()
+    token = _token_primeiro_acesso(user.id)
+    headers = {'Authorization': f'Bearer {token}'}
+
+    primeira = await client.post(
+        '/users/change-pwd',
+        headers=headers,
+        json={'new_pwd': 'NewPass123!'},
+    )
+    segunda = await client.post(
+        '/users/change-pwd',
+        headers=headers,
+        json={'new_pwd': 'OtherPass456!'},
     )
 
-    assert log is not None
-    assert log.before is None
-    assert log.after is None
+    assert primeira.status_code == HTTPStatus.OK
+    assert segunda.status_code == HTTPStatus.FORBIDDEN
+    assert segunda.json()['message'] == MSG_SENHA_JA_DEFINIDA
+
+    await session.refresh(user)
+    assert verify_password('NewPass123!', user.password)
 
 
 async def test_change_pwd_without_token_fails(client):

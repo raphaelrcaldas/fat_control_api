@@ -15,6 +15,7 @@ from fcontrol_api.routers import (
     instrucao,
     inteligencia,
     logs,
+    mcp_tokens,
     notificacoes,
     ops,
     organizacoes,
@@ -42,6 +43,7 @@ router.include_router(indisp.router)
 router.include_router(instrucao.router)
 router.include_router(inteligencia.router)
 router.include_router(logs.router)
+router.include_router(mcp_tokens.router)
 router.include_router(notificacoes.router)
 router.include_router(ops.router)
 router.include_router(organizacoes.router)

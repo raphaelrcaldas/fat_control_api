@@ -305,7 +305,14 @@ class UserExport(BaseModel):
 
 
 class PwdSchema(BaseModel):
-    new_pwd: str = Field(min_length=8, max_length=128)
+    new_pwd: str = Field(
+        min_length=8,
+        max_length=128,
+        description=(
+            '8 a 128 caracteres, com maiúscula, minúscula, dígito e '
+            'caractere especial'
+        ),
+    )
 
     @field_validator('new_pwd')
     @classmethod

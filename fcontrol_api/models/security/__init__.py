@@ -1,1 +1,1 @@
-from . import auth, logs, resources
+from . import auth, logs, mcp, resources

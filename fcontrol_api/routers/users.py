@@ -44,6 +44,7 @@ from fcontrol_api.security import (
 )
 from fcontrol_api.services.auth import get_user_roles, list_user_orgs
 from fcontrol_api.services.logs import log_user_action
+from fcontrol_api.services.mcp_tokens import revogar_tokens_do_usuario
 from fcontrol_api.services.users import (
     check_user_conflicts,
     sincronizar_ult_promo,
@@ -131,11 +132,25 @@ async def change_pwd(
     session: Session,
     current_user: CurrentUser,
 ):
-    first_login_before = current_user.first_login
+    """Define a senha do próprio usuário no primeiro acesso.
+
+    Só atende no primeiro acesso, pois a senha atual não é pedida; fora
+    dele responde 403. Quem esqueceu a senha pede a redefinição ao
+    administrador, que volta a marcar o primeiro acesso. Revoga os tokens
+    do MCP do usuário.
+    """
+    if not current_user.first_login:
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail=(
+                'A senha já foi definida. Entre novamente com ela ou peça '
+                'a redefinição ao administrador.'
+            ),
+        )
+
     current_user.first_login = False
     current_user.password = get_password_hash(pwd_schema.new_pwd)
-
-    first_login_changed = first_login_before is not False
+    await revogar_tokens_do_usuario(session, current_user.id)
 
     await log_user_action(
         session=session,
@@ -143,12 +158,8 @@ async def change_pwd(
         action='change-pwd',
         resource='users',
         resource_id=current_user.id,
-        before=(
-            {'first_login': first_login_before}
-            if first_login_changed
-            else None
-        ),
-        after={'first_login': False} if first_login_changed else None,
+        before={'first_login': True},
+        after={'first_login': False},
     )
 
     await session.commit()
@@ -160,6 +171,12 @@ async def change_pwd(
     '/reset-pwd',
     summary='Redefinir senha de um usuário para a padrão',
     response_model=ApiResponse[None],
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Usuário inexistente ou de outra organização',
+        },
+    },
 )
 async def reset_pwd(
     user_id: int,
@@ -167,6 +184,11 @@ async def reset_pwd(
     active_org: ActiveOrgOptional,
     current_user: Annotated[User, Depends(require_admin)],
 ):
+    """Volta a senha do militar para a padrão e exige a troca no acesso.
+
+    Exige perfil admin na organização ativa. Revoga os tokens do MCP do
+    militar.
+    """
     db_user = await session.scalar(select(User).where(User.id == user_id))
     if not db_user:
         # 404 (não 400) para não diferenciar "não existe" de "outra org"
@@ -183,6 +205,7 @@ async def reset_pwd(
     hashed_password = get_password_hash(Settings().DEFAULT_USER_PASSWORD)
     db_user.first_login = True
     db_user.password = hashed_password
+    await revogar_tokens_do_usuario(session, db_user.id)
 
     first_login_changed = first_login_before is not True
 

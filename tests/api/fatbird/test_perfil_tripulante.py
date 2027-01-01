@@ -84,8 +84,12 @@ async def test_nao_edita_a_ficha_de_outro(client, trip_token, outro_trip):
     assert resp.status_code == HTTPStatus.FORBIDDEN
 
 
-async def test_troca_a_propria_senha(client, trip_token):
+async def test_troca_a_propria_senha(client, session, trip_user, trip_token):
     """`users/change-pwd` age sobre o usuário do token (sempre o dono)."""
+    user, _ = trip_user
+    user.first_login = True
+    await session.commit()
+
     resp = await client.post(
         '/users/change-pwd',
         json={'new_pwd': 'NovaSenha1!'},

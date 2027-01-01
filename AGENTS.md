@@ -2,7 +2,7 @@
 
 Leia `../docs/ai/WORKFLOW.md`, `../docs/ai/PROJECT_CONTEXT.md` e, conforme a
 tarefa, `../docs/ai/rules/` (`backend.md`, `database-and-migrations.md`,
-`rbac.md`, `backend-testing.md`).
+`rbac.md`, `backend-testing.md`, `mcp.md`).
 
 Antes de mexer em data, Enum de schema, FK entre bases ou autorização, leia
 `../docs/ai/notes/backend-armadilhas.md` e `../docs/ai/notes/rbac-e-isolamento.md`.

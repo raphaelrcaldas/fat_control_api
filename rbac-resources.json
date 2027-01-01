@@ -84,6 +84,9 @@
       "delete",
       "view"
     ],
+    "mcp.tokens": [
+      "create"
+    ],
     "ops.aeronaves": [
       "create",
       "update",
