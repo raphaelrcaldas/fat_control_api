@@ -28,7 +28,8 @@ from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
 AnoRef = Annotated[
-    int, Query(ge=2020, description='Ano da data da etapa (UTC)')
+    int,
+    Query(ge=2020, le=9999, description='Ano da data da etapa (UTC)'),
 ]
 
 router = APIRouter(prefix='/horas-anv', tags=['estatistica'])

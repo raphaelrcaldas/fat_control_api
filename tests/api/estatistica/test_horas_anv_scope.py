@@ -13,7 +13,7 @@ Três dimensões de escopo, todas exercitadas aqui:
   esquadrão voa a mesma frota, e essas horas não são produção daqui.
 """
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from http import HTTPStatus
 
 import pytest
@@ -27,6 +27,7 @@ from fcontrol_api.models.estatistica.etapa import (
 )
 from fcontrol_api.models.security.resources import UserRole
 from fcontrol_api.models.shared.aeronaves import Aeronave
+from fcontrol_api.routers.estatistica import horas_anv
 
 pytestmark = pytest.mark.anyio
 
@@ -257,6 +258,10 @@ async def test_ano_anterior_so_lista_quem_voou_naquele_ano(
         session, missao.id, anv='2854', tvoo_min=60, oi=refs, ano=ANO - 1
     )
     await _mk_etapa(session, missao_1gt.id, anv='2855', tvoo_min=60, oi=refs)
+    # A '2850' voou também no ano antes: essas horas não somam neste.
+    await _mk_etapa(
+        session, missao.id, anv='2850', tvoo_min=30, oi=refs, ano=ANO - 1
+    )
     await session.commit()
 
     resp = await client.get(URL, params={'ano_ref': ANO}, headers=_auth(token))
@@ -265,6 +270,56 @@ async def test_ano_anterior_so_lista_quem_voou_naquele_ano(
 
     horas = {i['matricula']: i['total_tvoo'] for i in data['items']}
     assert horas == {'2850': 90, '2851': 60}
+
+
+async def test_virada_do_ano_segue_o_dia_zulu(
+    client, session, token, monkeypatch
+):
+    """21h36 de 31/12 em Brasília já é o ano seguinte em Zulu: o ano que
+    acabou é anterior, e a ativa sem voo sai dele."""
+    session.add(Aeronave(matricula='2850', active=True, sit='DI', obs=None))
+    await session.commit()
+
+    class Relogio(datetime):
+        """Servidor em Brasília. O `tz_offset` do freezegun não serve:
+        desloca também o `now(timezone.utc)`."""
+
+        @classmethod
+        def now(cls, tz=None):
+            agora = datetime(ANO + 1, 1, 1, 0, 36, tzinfo=timezone.utc)
+            brasilia = timezone(timedelta(hours=-3))
+            return agora.astimezone(tz or brasilia)
+
+    monkeypatch.setattr(horas_anv, 'datetime', Relogio)
+
+    async def matriculas(ano):
+        resp = await client.get(
+            URL, params={'ano_ref': ano}, headers=_auth(token)
+        )
+        return [i['matricula'] for i in resp.json()['data']['items']]
+
+    assert await matriculas(ANO) == []
+    assert await matriculas(ANO + 1) == ['2850']
+
+
+async def test_ano_futuro_lista_a_frota_ativa(client, session, token):
+    session.add(Aeronave(matricula='2850', active=True, sit='DI', obs=None))
+    await session.commit()
+
+    resp = await client.get(
+        URL,
+        params={'ano_ref': datetime.now(timezone.utc).year + 1},
+        headers=_auth(token),
+    )
+
+    assert [i['matricula'] for i in resp.json()['data']['items']] == ['2850']
+
+
+async def test_ano_fora_da_faixa_responde_422(client, token):
+    resp = await client.get(
+        URL, params={'ano_ref': 2_147_483_648}, headers=_auth(token)
+    )
+    assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
 async def test_aeronave_de_projeto_simulador_fica_fora(
