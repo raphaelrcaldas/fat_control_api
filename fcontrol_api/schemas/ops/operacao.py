@@ -9,6 +9,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_serializer,
+    field_validator,
     model_validator,
 )
 
@@ -96,20 +97,67 @@ FuncPessoal = Literal['Tripulante', 'Apoio', 'Manutenção']
 SitPessoal = Literal['d', 'g', 'c']
 
 
-class OperacaoPessoalIn(BaseModel):
-    user_id: int
-    func: FuncPessoal
-    sit: SitPessoal
-    data_ingresso: date
-    data_regresso: date
+class PeriodoPessoal(BaseModel):
+    """Função, situação e período de um militar na operação."""
+
+    func: FuncPessoal = Field(description='Função na operação')
+    sit: SitPessoal = Field(
+        description=(
+            'Situação financeira: `d` diária, `g` gratificação de '
+            'representação, `c` comissionado'
+        )
+    )
+    data_ingresso: date = Field(description='Primeiro dia na operação')
+    data_regresso: date = Field(
+        description='Último dia na operação, incluído na contagem'
+    )
 
     @model_validator(mode='after')
-    def _periodo(self) -> 'OperacaoPessoalIn':
+    def _periodo(self) -> 'PeriodoPessoal':
         if self.data_regresso < self.data_ingresso:
             raise ValueError(
                 'data_regresso deve ser maior ou igual a data_ingresso'
             )
         return self
+
+
+class OperacaoPessoalIn(PeriodoPessoal):
+    user_id: int = Field(description='Id do militar (usuário)')
+
+
+class OperacaoPessoalLote(PeriodoPessoal):
+    """Vários militares com a mesma função, situação e período."""
+
+    user_ids: list[int] = Field(
+        min_length=1,
+        max_length=200,
+        description='Ids dos militares (usuários), sem repetição',
+    )
+
+    @field_validator('user_ids')
+    @classmethod
+    def _sem_repetidos(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError('user_ids não aceita ids repetidos')
+        return ids
+
+
+class PessoalLoteResult(BaseModel):
+    adicionados: int = Field(description='Quantos militares entraram')
+
+
+class PessoalFaltante(BaseModel):
+    """Quem voou na operação e não tem período nela."""
+
+    user_id: int = Field(description='Id do militar (usuário)')
+    p_g: str = Field(description='Sigla do posto ou graduação atual')
+    nome_guerra: str
+    primeiro_voo: date = Field(
+        description='Data (Zulu) da primeira etapa voada na operação'
+    )
+    ultimo_voo: date = Field(
+        description='Data (Zulu) da última etapa voada na operação'
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -45,9 +45,13 @@ from fcontrol_api.schemas.ops.operacao import (
     OperacaoListItem,
     OperacaoListResponse,
     OperacaoPessoalIn,
+    OperacaoPessoalLote,
     OperacaoPessoalOut,
     OperacaoTabCounts,
     OperacaoUpdate,
+    PeriodoPessoal,
+    PessoalFaltante,
+    PessoalLoteResult,
     SeboFuncao,
     SeboFuncaoRow,
     SeboRow,
@@ -104,14 +108,21 @@ def _etapa_ids_subq(op_id: int):
 
 
 async def _get_op(
-    session: AsyncSession, op_id: int, active_org: str
+    session: AsyncSession,
+    op_id: int,
+    active_org: str,
+    *,
+    travar: bool = False,
 ) -> Operacao:
-    op = await session.scalar(
-        select(Operacao).where(
-            Operacao.id == op_id,
-            Operacao.uae == active_org,
-        )
+    """`travar`: para quem confere e grava período. O banco não impede períodos
+    cruzados, e a trava põe as gravações da operação em fila."""
+    query = select(Operacao).where(
+        Operacao.id == op_id,
+        Operacao.uae == active_org,
     )
+    if travar:
+        query = query.with_for_update(of=Operacao)
+    op = await session.scalar(query)
     if not op:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
@@ -1005,16 +1016,181 @@ def _erro_pessoal(exc: IntegrityError) -> HTTPException:
 
 
 async def _exigir_da_unidade(
-    session: AsyncSession, user_id: int, active_org: str
+    session: AsyncSession, user_ids: list[int], active_org: str
 ) -> None:
     """Mesma resposta para militar inexistente: não revela o de outra org."""
-    if not await session.scalar(
-        select(User.id).where(User.id == user_id, User.unidade == active_org)
-    ):
+    achados = await session.scalar(
+        select(sql_func.count(User.id)).where(
+            User.id.in_(user_ids), User.unidade == active_org
+        )
+    )
+    if achados != len(user_ids):
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
             detail='Usuário inválido',
         )
+
+
+async def _periodo_cruzado(
+    session: AsyncSession,
+    op_id: int,
+    user_ids: list[int],
+    periodo: PeriodoPessoal,
+    *,
+    ignorar_id: int | None = None,
+) -> OperacaoPessoal | None:
+    """Período já gravado que cruza o pedido; do militar mais antigo."""
+    query = (
+        select(OperacaoPessoal)
+        .join(User, User.id == OperacaoPessoal.user_id)
+        .where(
+            OperacaoPessoal.operacao_id == op_id,
+            OperacaoPessoal.user_id.in_(user_ids),
+            OperacaoPessoal.data_ingresso <= periodo.data_regresso,
+            periodo.data_ingresso <= OperacaoPessoal.data_regresso,
+        )
+        .order_by(User.antiguidade, OperacaoPessoal.data_ingresso)
+        .limit(1)
+    )
+    if ignorar_id is not None:
+        query = query.where(OperacaoPessoal.id != ignorar_id)
+    return await session.scalar(query)
+
+
+def _datas(p: OperacaoPessoal) -> str:
+    return f'{p.data_ingresso:%d/%m/%Y} e {p.data_regresso:%d/%m/%Y}'
+
+
+@router.get(
+    '/{op_id}/pessoal/faltantes',
+    summary='Listar quem voou na operação e não está no efetivo',
+    response_model=ApiResponse[list[PessoalFaltante]],
+    dependencies=[CreateMilitarOper],
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+    },
+)
+async def list_pessoal_faltantes(
+    op_id: int, session: Session, active_org: ActiveOrg
+):
+    """Militares na tripulação de alguma etapa da operação sem nenhum período
+    nela, um item por militar, por antiguidade.
+
+    Use antes de associar vários de uma vez. Só traz quem é da organização
+    ativa, porque os demais não podem ser associados; inclui inativos.
+    Exige `ops.operacoes.militar.create`.
+    """
+    op = await _get_op(session, op_id, active_org)
+    rows = await session.execute(
+        select(
+            User.id.label('user_id'),
+            User.p_g,
+            User.nome_guerra,
+            sql_func.min(Etapa.data).label('primeiro_voo'),
+            sql_func.max(Etapa.data).label('ultimo_voo'),
+        )
+        .select_from(OperacaoEtapa)
+        .join(Etapa, Etapa.id == OperacaoEtapa.etapa_id)
+        .join(TripEtapa, TripEtapa.etapa_id == Etapa.id)
+        .join(Tripulante, Tripulante.id == TripEtapa.trip_id)
+        .join(User, User.id == Tripulante.user_id)
+        .where(
+            OperacaoEtapa.operacao_id == op.id,
+            User.unidade == active_org,
+            User.id.not_in(
+                select(OperacaoPessoal.user_id).where(
+                    OperacaoPessoal.operacao_id == op.id
+                )
+            ),
+        )
+        .group_by(User.id)
+        .order_by(User.antiguidade)
+    )
+    return success_response(
+        data=[PessoalFaltante(**row._mapping) for row in rows]
+    )
+
+
+@router.post(
+    '/{op_id}/pessoal/lote',
+    summary='Adicionar vários militares a uma operação no mesmo período',
+    status_code=HTTPStatus.CREATED,
+    response_model=ApiResponse[PessoalLoteResult],
+    responses={
+        HTTPStatus.BAD_REQUEST: {
+            'model': ApiErrorResponse,
+            'description': 'Militar inexistente ou de outra organização.',
+        },
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Operação inexistente ou de outra organização.',
+        },
+        HTTPStatus.CONFLICT: {
+            'model': ApiErrorResponse,
+            'description': (
+                'Algum militar já tem período nesta operação que cruza este.'
+            ),
+        },
+    },
+)
+async def add_pessoal_lote(
+    op_id: int,
+    payload: OperacaoPessoalLote,
+    session: Session,
+    active_org: ActiveOrg,
+    user: Annotated[User, CreateMilitarOper],
+):
+    """Associa até 200 militares da organização ativa à operação, todos com a
+    mesma função, situação e período.
+
+    Tudo ou nada: se um for recusado, nenhum entra. Exige
+    `ops.operacoes.militar.create`.
+    """
+    op = await _get_op(session, op_id, active_org, travar=True)
+    await _exigir_da_unidade(session, payload.user_ids, active_org)
+    conflito = await _periodo_cruzado(
+        session, op.id, payload.user_ids, payload
+    )
+    if conflito:
+        militar = conflito.user
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail=(
+                f'{militar.p_g.upper()} {militar.nome_guerra.title()} já tem '
+                f'um período nesta operação entre {_datas(conflito)}'
+            ),
+        )
+    session.add_all([
+        OperacaoPessoal(
+            operacao_id=op.id,
+            user_id=user_id,
+            func=payload.func,
+            sit=payload.sit,
+            data_ingresso=payload.data_ingresso,
+            data_regresso=payload.data_regresso,
+        )
+        for user_id in payload.user_ids
+    ])
+    await log_user_action(
+        session=session,
+        user_id=user.id,
+        action='create',
+        resource='ops.operacoes',
+        resource_id=op.id,
+        after={'pessoal_add': payload.user_ids},
+    )
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise _erro_pessoal(exc) from exc
+    return success_response(
+        data=PessoalLoteResult(adicionados=len(payload.user_ids)),
+        message='Militares adicionados',
+    )
 
 
 @router.post(
@@ -1051,23 +1227,17 @@ async def add_pessoal(
     Exige `ops.operacoes.militar.create`. O mesmo militar pode ter vários
     períodos, desde que não se cruzem.
     """
-    op = await _get_op(session, op_id, active_org)
-    await _exigir_da_unidade(session, payload.user_id, active_org)
-    conflito = await session.scalar(
-        select(OperacaoPessoal).where(
-            OperacaoPessoal.operacao_id == op.id,
-            OperacaoPessoal.user_id == payload.user_id,
-            OperacaoPessoal.data_ingresso <= payload.data_regresso,
-            payload.data_ingresso <= OperacaoPessoal.data_regresso,
-        )
+    op = await _get_op(session, op_id, active_org, travar=True)
+    await _exigir_da_unidade(session, [payload.user_id], active_org)
+    conflito = await _periodo_cruzado(
+        session, op.id, [payload.user_id], payload
     )
     if conflito:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
             detail=(
                 'O militar já tem um período nesta operação entre '
-                f'{conflito.data_ingresso:%d/%m/%Y} e '
-                f'{conflito.data_regresso:%d/%m/%Y}'
+                f'{_datas(conflito)}'
             ),
         )
     pessoa = OperacaoPessoal(
@@ -1136,7 +1306,7 @@ async def update_pessoal(
     Trocar o militar só por outro da organização ativa. Quem já estava e foi
     transferido de unidade continua editável.
     """
-    op = await _get_op(session, op_id, active_org)
+    op = await _get_op(session, op_id, active_org, travar=True)
     pessoa = await session.scalar(
         select(OperacaoPessoal).where(
             OperacaoPessoal.id == pessoal_id,
@@ -1150,23 +1320,16 @@ async def update_pessoal(
         )
     # Só na troca: quem já estava e foi transferido continua editável.
     if payload.user_id != pessoa.user_id:
-        await _exigir_da_unidade(session, payload.user_id, active_org)
-    conflito = await session.scalar(
-        select(OperacaoPessoal).where(
-            OperacaoPessoal.operacao_id == op.id,
-            OperacaoPessoal.user_id == payload.user_id,
-            OperacaoPessoal.id != pessoa.id,
-            OperacaoPessoal.data_ingresso <= payload.data_regresso,
-            payload.data_ingresso <= OperacaoPessoal.data_regresso,
-        )
+        await _exigir_da_unidade(session, [payload.user_id], active_org)
+    conflito = await _periodo_cruzado(
+        session, op.id, [payload.user_id], payload, ignorar_id=pessoa.id
     )
     if conflito:
         raise HTTPException(
             status_code=HTTPStatus.CONFLICT,
             detail=(
                 'O militar já tem um período nesta operação entre '
-                f'{conflito.data_ingresso:%d/%m/%Y} e '
-                f'{conflito.data_regresso:%d/%m/%Y}'
+                f'{_datas(conflito)}'
             ),
         )
     pessoa.user_id = payload.user_id
