@@ -440,6 +440,8 @@ async def adicionar_missao(
         # Cliente antigo não envia o campo: sem isso zeraria o valor gravado.
         if 'internacional' in payload.model_fields_set:
             missao.internacional = payload.internacional
+        if 'status' in payload.model_fields_set:
+            missao.status = payload.status
 
         await session.execute(
             delete(PernoiteFrag).where(PernoiteFrag.frag_id == missao.id)
@@ -470,6 +472,7 @@ async def adicionar_missao(
             acrec_desloc=payload.acrec_desloc,
             uae=active_org,
             internacional=payload.internacional,
+            status=payload.status,
         )
         session.add(missao)
         await session.flush()

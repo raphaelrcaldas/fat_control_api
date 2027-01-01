@@ -21,6 +21,8 @@ from fcontrol_api.utils.sanitize import TextoLivre, TextoMultilinha
 # há ordens reais de 4 dígitos. Espelha o padStart(3) do frontend.
 N_DOC_WIDTH = 3
 
+StatusMissao = Literal['regular', 'pendente']
+
 
 def normalizar_n_doc(v) -> str:
     """Normaliza o número do documento para string com zero-padding.
@@ -88,6 +90,11 @@ class MissoesFilterParams(BaseModel):
 
     internacional: Optional[bool] = Field(
         None, description='Só internacionais (true) ou só nacionais (false)'
+    )
+
+    status: Optional[StatusMissao] = Field(
+        None,
+        description='Só missões regulares (regular) ou pendentes (pendente)',
     )
 
     page: int = Field(1, ge=1, description='Número da página (inicia em 1)')
@@ -250,6 +257,14 @@ class FragMisSchema(BaseModel):
     indenizavel: bool
     acrec_desloc: bool
     internacional: bool = False
+    status: StatusMissao = Field(
+        default='regular',
+        description=(
+            'Situação da missão: regular ou pendente (há pendência a '
+            'resolver). Não altera valores. Na edição, omitir mantém o '
+            'valor gravado.'
+        ),
+    )
     afast: datetime
     regres: datetime
     desc: TextoLivre

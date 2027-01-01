@@ -366,6 +366,95 @@ async def test_update_missao_sem_internacional_preserva_valor(
     assert log_update['after']['internacional'] is True
 
 
+async def test_create_missao_sem_status_e_regular(
+    client, token, missao_base_payload
+):
+    """Sem o campo no payload, a missao criada e regular."""
+    assert 'status' not in missao_base_payload
+
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['status'] == 'regular'
+
+
+async def test_create_missao_pendente_persiste(
+    client, token, missao_base_payload
+):
+    """status=pendente na criacao e gravado e volta no detalhe."""
+    missao_base_payload['status'] = 'pendente'
+
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['status'] == 'pendente'
+
+
+async def test_create_missao_status_invalido(
+    client, token, missao_base_payload
+):
+    """Status fora da lista devolve 422."""
+    missao_base_payload['status'] = 'xyz'
+
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=missao_base_payload,
+    )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+async def test_update_missao_status_grava_log_before_after(
+    client, token, missao_base_payload
+):
+    """Alterar status pendente->regular grava log com before/after."""
+    missao_base_payload['status'] = 'pendente'
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    edicao = {**missao_base_payload, 'id': missao_id, 'status': 'regular'}
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=edicao,
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['status'] == 'regular'
+    log_update = next(
+        log for log in detalhe['logs'] if log['action'] == 'update'
+    )
+    assert log_update['before']['status'] == 'pendente'
+    assert log_update['after']['status'] == 'regular'
+
+
+async def test_update_missao_sem_status_preserva_valor(
+    client, token, missao_base_payload
+):
+    """Cliente que nao envia o campo nao regulariza uma missao pendente."""
+    missao_base_payload['status'] = 'pendente'
+    missao_id = await _criar_missao(client, token, missao_base_payload)
+
+    edicao = {**missao_base_payload, 'id': missao_id, 'desc': 'Editada'}
+    del edicao['status']
+    response = await client.post(
+        '/cegep/missoes/',
+        headers={'Authorization': f'Bearer {token}'},
+        json=edicao,
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+
+    detalhe = await _detalhe_missao(client, token, missao_id)
+    assert detalhe['desc'] == 'Editada'
+    assert detalhe['status'] == 'pendente'
+    log_update = next(
+        log for log in detalhe['logs'] if log['action'] == 'update'
+    )
+    assert log_update['before']['status'] == 'pendente'
+    assert log_update['after']['status'] == 'pendente'
+
+
 async def test_update_missao_not_found(client, token, missao_base_payload):
     """Testa atualizacao de missao inexistente."""
     payload = missao_base_payload.copy()

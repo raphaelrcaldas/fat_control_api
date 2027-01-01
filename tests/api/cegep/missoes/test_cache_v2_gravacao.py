@@ -202,6 +202,57 @@ async def test_missao_congelada_edicao_409(
     assert missao.custos == custos_antes
 
 
+async def test_missao_congelada_status_409(
+    client, session, token, user_with_comiss, missao_payload_comiss
+):
+    _, comiss = user_with_comiss
+    missao = await _criar_missao_comiss(
+        client, session, token, missao_payload_comiss
+    )
+    await _fechar(session, comiss)
+
+    payload = deepcopy(missao_payload_comiss)
+    payload['id'] = missao.id
+    payload['status'] = 'pendente'
+    response = await client.post(
+        '/cegep/missoes/', headers=auth(token), json=payload
+    )
+
+    assert response.status_code == HTTPStatus.CONFLICT, response.text
+    missao = await _missao_por_n_doc(session, '4001')
+    assert missao.status == 'regular'
+
+
+async def test_mudar_status_nao_altera_custos(
+    client, session, token, user_with_comiss, missao_payload_comiss
+):
+    missao = await _criar_missao_comiss(
+        client, session, token, missao_payload_comiss
+    )
+    totais_antes = deepcopy(missao.custos['totais'])
+
+    payload = deepcopy(missao_payload_comiss)
+    payload['id'] = missao.id
+    payload['status'] = 'pendente'
+    response = await client.post(
+        '/cegep/missoes/', headers=auth(token), json=payload
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+
+    missao = await _missao_por_n_doc(session, '4001')
+    assert missao.status == 'pendente'
+    assert missao.custos['totais'] == totais_antes
+
+    # A sessão é compartilhada com o app e a recarga acima deixa
+    # `users` (noload) vazio: o detalhe precisa ler do banco.
+    session.expunge_all()
+    response = await client.get(
+        f'/cegep/missoes/{missao.id}', headers=auth(token)
+    )
+    assert response.status_code == HTTPStatus.OK, response.text
+    assert response.json()['data']['situacao_custo'] == 'ok'
+
+
 async def test_missao_congelada_exclusao_409(
     client, session, token, user_with_comiss, missao_payload_comiss
 ):

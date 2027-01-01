@@ -392,3 +392,101 @@ async def test_list_missoes_filter_internacional_invalido(client, token):
     )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+async def _missoes_regular_e_pendente(session, users):
+    """Cria uma missao regular e uma pendente, ambas em Sao Paulo."""
+    user, _ = users
+    today = date.today()
+    criadas = []
+    for n_doc, status in (('8101', 'regular'), ('8102', 'pendente')):
+        missao = FragMisFactory(
+            n_doc=n_doc,
+            status=status,
+            afast=datetime.combine(today + timedelta(days=3), time(8, 0)),
+            regres=datetime.combine(today + timedelta(days=6), time(18, 0)),
+        )
+        session.add(missao)
+        await session.flush()
+        session.add(
+            PernoiteFragFactory(
+                frag_id=missao.id,
+                cidade_id=3550308,
+                data_ini=today + timedelta(days=3),
+                data_fim=today + timedelta(days=6),
+            )
+        )
+        session.add(
+            UserFragFactory(
+                frag_id=missao.id, user_id=user.id, sit='d', p_g=user.p_g
+            )
+        )
+        criadas.append(missao)
+    await session.commit()
+    return criadas
+
+
+async def test_list_missoes_filter_status(client, session, token, users):
+    """status=pendente traz so a pendente, ausente traz todas."""
+    regular, pendente = await _missoes_regular_e_pendente(session, users)
+    headers = {'Authorization': f'Bearer {token}'}
+
+    resp_pendente = (
+        await client.get(
+            '/cegep/missoes/',
+            params={'status': 'pendente'},
+            headers=headers,
+        )
+    ).json()
+    assert [m['id'] for m in resp_pendente['data']] == [pendente.id]
+    assert resp_pendente['total'] == 1
+    assert resp_pendente['data'][0]['status'] == 'pendente'
+
+    resp_todas = (await client.get('/cegep/missoes/', headers=headers)).json()
+    assert {m['id'] for m in resp_todas['data']} == {regular.id, pendente.id}
+    assert resp_todas['total'] == len(resp_todas['data']) == 2
+
+    resp_invalido = await client.get(
+        '/cegep/missoes/',
+        params={'status': 'xyz'},
+        headers=headers,
+    )
+    assert resp_invalido.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+async def test_list_missoes_filter_status_com_city_total_coerente(
+    client, session, token, users
+):
+    """Combinado com filtro de JOIN, o total continua igual aos itens."""
+    _, pendente = await _missoes_regular_e_pendente(session, users)
+
+    response = await client.get(
+        '/cegep/missoes/',
+        params={'status': 'pendente', 'city': 'Paulo'},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    resp = response.json()
+    assert [m['id'] for m in resp['data']] == [pendente.id]
+    assert resp['total'] == 1
+
+
+async def test_list_missoes_filter_status_ignora_outra_org(
+    client, session, token, users, missao_outra_org
+):
+    """Pendente de outra org nao aparece nem entra no total."""
+    _, pendente = await _missoes_regular_e_pendente(session, users)
+    missao_outra_org.status = 'pendente'
+    await session.commit()
+
+    response = await client.get(
+        '/cegep/missoes/',
+        params={'status': 'pendente'},
+        headers={'Authorization': f'Bearer {token}'},
+    )
+
+    assert response.status_code == HTTPStatus.OK
+    resp = response.json()
+    assert [m['id'] for m in resp['data']] == [pendente.id]
+    assert resp['total'] == 1

@@ -87,6 +87,9 @@ class FragMis(Base):
     internacional: Mapped[bool] = mapped_column(
         server_default='false', default=False
     )
+    status: Mapped[str] = mapped_column(
+        String(20), server_default='regular', default='regular'
+    )
     pernoites = relationship(
         'PernoiteFrag',
         backref='frag_mis',
