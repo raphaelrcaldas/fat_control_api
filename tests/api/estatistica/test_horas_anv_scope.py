@@ -235,20 +235,28 @@ async def test_ano_anterior_so_lista_quem_voou_naquele_ano(
     client, session, refs, token
 ):
     """Num ano anterior só tem linha quem voou nele, ativa ou não. Ativa
-    sem voo, ou só com etapa sem OI, fica fora."""
+    sem voo fica fora, e não contam etapa sem OI, de outro ano ou de
+    missão de outra org."""
     session.add_all([
         Aeronave(matricula='2850', active=True, sit='DI', obs=None),
         Aeronave(matricula='2851', active=False, sit='DI', obs=None),
         Aeronave(matricula='2852', active=True, sit='DI', obs=None),
         Aeronave(matricula='2853', active=True, sit='DI', obs=None),
+        Aeronave(matricula='2854', active=True, sit='DI', obs=None),
+        Aeronave(matricula='2855', active=True, sit='DI', obs=None),
     ])
     missao = Missao(titulo=None, obs=None, uae='11gt')
-    session.add(missao)
+    missao_1gt = Missao(titulo=None, obs=None, uae='1gt')
+    session.add_all([missao, missao_1gt])
     await session.flush()
 
     await _mk_etapa(session, missao.id, anv='2850', tvoo_min=90, oi=refs)
     await _mk_etapa(session, missao.id, anv='2851', tvoo_min=60, oi=refs)
     await _mk_etapa(session, missao.id, anv='2853', tvoo_min=60, oi=None)
+    await _mk_etapa(
+        session, missao.id, anv='2854', tvoo_min=60, oi=refs, ano=ANO - 1
+    )
+    await _mk_etapa(session, missao_1gt.id, anv='2855', tvoo_min=60, oi=refs)
     await session.commit()
 
     resp = await client.get(URL, params={'ano_ref': ANO}, headers=_auth(token))

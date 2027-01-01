@@ -27,7 +27,9 @@ from fcontrol_api.security import ActiveOrg, permission_checker
 from fcontrol_api.utils.responses import success_response
 
 Session = Annotated[AsyncSession, Depends(get_session)]
-AnoRef = Annotated[int, Query(ge=2020)]
+AnoRef = Annotated[
+    int, Query(ge=2020, description='Ano da data da etapa (UTC)')
+]
 
 router = APIRouter(prefix='/horas-anv', tags=['estatistica'])
 
@@ -48,7 +50,9 @@ async def get_horas_anv(
     """Horas e pousos por aeronave, por mes, no ano de referencia.
 
     No ano corrente (Zulu) entra a frota ativa, com ou sem voo, e a
-    inativa que voou no ano; num ano anterior, so a que voou nele.
+    inativa que voou no ano; num ano anterior, so a que voou nele. Ano
+    futuro segue a regra do corrente. Frota e horas sao as da
+    organizacao ativa, sem simulador. Exige `ops.aeronaves.view`.
 
     **Etapa sem OI nao soma.** O quadro mede a producao imputada ao
     esforco aereo da unidade — nao o horimetro da celula. Voo lancado
