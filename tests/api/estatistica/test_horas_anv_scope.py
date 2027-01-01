@@ -13,7 +13,7 @@ Três dimensões de escopo, todas exercitadas aqui:
   esquadrão voa a mesma frota, e essas horas não são produção daqui.
 """
 
-from datetime import date, time
+from datetime import date, datetime, time, timezone
 from http import HTTPStatus
 
 import pytest
@@ -56,7 +56,7 @@ async def refs(session):
     return esf.id, tipo.id
 
 
-async def _mk_etapa(session, missao_id, *, anv, tvoo_min, oi=None):
+async def _mk_etapa(session, missao_id, *, anv, tvoo_min, oi=None, ano=ANO):
     """Cria uma etapa; tvoo é coluna computada de (arr - dep).
 
     `oi` é o par `(esf_aer_id, tipo_missao_id)`. Passar `None` cria a
@@ -65,7 +65,7 @@ async def _mk_etapa(session, missao_id, *, anv, tvoo_min, oi=None):
     etapa = Etapa(
         missao_id=missao_id,
         obs=None,
-        data=date(ANO, 3, 10),
+        data=date(ano, 1, 1),
         origem='SBGL',
         destino='SBGL',
         dep=time(10, 0),
@@ -179,9 +179,8 @@ async def test_etapa_sem_oi_nao_soma_horas(client, session, refs, token):
     """Etapa sem esforço aéreo imputado fica fora do quadro.
 
     Outro esquadrão voa a mesma frota: essas horas existem na célula,
-    mas não são produção desta unidade. Para a frota ATIVA o filtro é
-    da hora, não da linha: a aeronave continua listada, com a coluna
-    zerada. (Para a inativa ele é da linha — ver o teste seguinte.)
+    mas não são produção desta unidade. Aeronave só com etapa sem OI
+    não conta como quem voou (ver o teste do ano anterior).
     """
     session.add(Aeronave(matricula='2850', active=True, sit='DI', obs=None))
     missao = Missao(titulo=None, obs=None, uae='11gt')
@@ -203,15 +202,12 @@ async def test_etapa_sem_oi_nao_soma_horas(client, session, refs, token):
     assert data['total_tvoo'] == 60
 
 
-async def test_anv_inativa_so_aparece_se_voou_no_ano(
+async def test_ano_corrente_lista_ativas_e_inativa_que_voou(
     client, session, refs, token
 ):
-    """Aeronave inativa entra na tabela apenas se produziu no ano.
-
-    A frota ativa aparece sempre, mesmo zerada. A inativa entraria à
-    toa em todo ano futuro, então só ganha linha no ano em que voou —
-    caso contrário o ano perderia a produção dela.
-    """
+    """No ano corrente a frota ativa aparece mesmo zerada; a inativa, só
+    se voou — senão o ano perderia a produção dela."""
+    ano = datetime.now(timezone.utc).year
     session.add_all([
         Aeronave(matricula='2850', active=True, sit='DI', obs=None),
         Aeronave(matricula='2851', active=False, sit='DI', obs=None),
@@ -222,18 +218,45 @@ async def test_anv_inativa_so_aparece_se_voou_no_ano(
     await session.flush()
 
     # A '2851' voou no ano; a '2852' não voou nada.
+    await _mk_etapa(
+        session, missao.id, anv='2851', tvoo_min=60, oi=refs, ano=ano
+    )
+    await session.commit()
+
+    resp = await client.get(URL, params={'ano_ref': ano}, headers=_auth(token))
+    assert resp.status_code == HTTPStatus.OK
+    data = resp.json()['data']
+
+    horas = {i['matricula']: i['total_tvoo'] for i in data['items']}
+    assert horas == {'2850': 0, '2851': 60}  # a '2852' fica de fora
+
+
+async def test_ano_anterior_so_lista_quem_voou_naquele_ano(
+    client, session, refs, token
+):
+    """Num ano anterior só tem linha quem voou nele, ativa ou não. Ativa
+    sem voo, ou só com etapa sem OI, fica fora."""
+    session.add_all([
+        Aeronave(matricula='2850', active=True, sit='DI', obs=None),
+        Aeronave(matricula='2851', active=False, sit='DI', obs=None),
+        Aeronave(matricula='2852', active=True, sit='DI', obs=None),
+        Aeronave(matricula='2853', active=True, sit='DI', obs=None),
+    ])
+    missao = Missao(titulo=None, obs=None, uae='11gt')
+    session.add(missao)
+    await session.flush()
+
+    await _mk_etapa(session, missao.id, anv='2850', tvoo_min=90, oi=refs)
     await _mk_etapa(session, missao.id, anv='2851', tvoo_min=60, oi=refs)
+    await _mk_etapa(session, missao.id, anv='2853', tvoo_min=60, oi=None)
     await session.commit()
 
     resp = await client.get(URL, params={'ano_ref': ANO}, headers=_auth(token))
     assert resp.status_code == HTTPStatus.OK
     data = resp.json()['data']
 
-    matriculas = {i['matricula'] for i in data['items']}
-    assert matriculas == {'2850', '2851'}  # a '2852' fica de fora
-
-    ativa_zerada = next(i for i in data['items'] if i['matricula'] == '2850')
-    assert ativa_zerada['total_tvoo'] == 0
+    horas = {i['matricula']: i['total_tvoo'] for i in data['items']}
+    assert horas == {'2850': 90, '2851': 60}
 
 
 async def test_aeronave_de_projeto_simulador_fica_fora(

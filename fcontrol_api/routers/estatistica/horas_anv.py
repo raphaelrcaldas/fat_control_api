@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from http import HTTPStatus
 from typing import Annotated
 
@@ -46,6 +47,9 @@ async def get_horas_anv(
 ):
     """Horas e pousos por aeronave, por mes, no ano de referencia.
 
+    No ano corrente (Zulu) entra a frota ativa, com ou sem voo, e a
+    inativa que voou no ano; num ano anterior, so a que voou nele.
+
     **Etapa sem OI nao soma.** O quadro mede a producao imputada ao
     esforco aereo da unidade — nao o horimetro da celula. Voo lancado
     sem OI fica fora ate alguem imputa-lo.
@@ -64,10 +68,8 @@ async def get_horas_anv(
     # "Tem esforco aereo imputado" — a regra que define o que soma.
     com_oi = select(OIEtapa.id).where(OIEtapa.etapa_id == Etapa.id).exists()
 
-    # ANVs que produziram no ano, nas missoes DESTA org. So serve para
-    # decidir se uma aeronave INATIVA ainda merece linha na tabela: a
-    # que voou no ano aparece (senao o ano perderia a producao dela), a
-    # que nao voou fica fora.
+    # ANVs que produziram no ano, nas missoes DESTA org: sempre tem linha,
+    # mesmo inativas (senao o ano perderia a producao delas).
     anvs_com_voo = (
         select(Etapa.anv)
         .join(Missao, Missao.id == Etapa.missao_id)
@@ -80,14 +82,15 @@ async def get_horas_anv(
         .scalar_subquery()
     )
 
-    # Filtro: frota da org E nao simulador E (ativa OU com voo no ano)
+    # A ativa sem voo so entra no ano corrente: `active` e estado atual e
+    # nao diz se ela estava na frota num ano anterior.
+    voou = Aeronave.matricula.in_(anvs_com_voo)
+    passado = ano_ref < datetime.now(timezone.utc).year
+
     valid_filter = [
         Aeronave.projeto.in_(projetos_org),
         ProjetoAnv.is_sim.is_(False),
-        or_(
-            Aeronave.active.is_(True),
-            Aeronave.matricula.in_(anvs_com_voo),
-        ),
+        voou if passado else or_(Aeronave.active.is_(True), voou),
     ]
 
     anvs_result = await session.execute(
