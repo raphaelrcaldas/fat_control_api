@@ -35,8 +35,8 @@ def _auth(token):
     return {'Authorization': f'Bearer {token}'}
 
 
-async def _tripulante(session, *, uae='11gt', oper='op'):
-    user = UserFactory(unidade=uae)
+async def _tripulante(session, *, uae='11gt', oper='op', **dados):
+    user = UserFactory(unidade=uae, **dados)
     session.add(user)
     await session.flush()
     trip = TripFactory(user_id=user.id, func='pil', oper=oper, uae=uae)
@@ -730,10 +730,62 @@ async def test_ano_corrente_inativo_so_com_saldo_aparece(
     assert _horas(data, ativo) == 0
 
 
+async def test_empate_de_horas_na_frente_quem_voou_ha_mais_tempo(
+    client, session, token, frota
+):
+    """Mesmas horas: último voo mais distante primeiro; no mesmo dia, o
+    mais antigo. Os ids vão ao contrário do esperado."""
+    moderno, antigo, distante = [
+        await _tripulante(session, p_g=p_g) for p_g in ('3s', 'mj', '3s')
+    ]
+    for trip, dia in ((moderno, 20), (antigo, 20), (distante, 5)):
+        await _voo(session, trip, data=date(ANO, 3, dia), arr=time(12, 30))
+    await session.commit()
+
+    ranking = [i['trip_id'] for i in await _get(client, token)]
+
+    assert ranking == [distante.id, antigo.id, moderno.id]
+
+
+async def test_zerados_vem_por_antiguidade(client, session, token, frota):
+    """Com 0h o último voo, de outro ano, não conta: o mais antigo vem
+    primeiro mesmo tendo voado há menos tempo."""
+    hoje = await session.scalar(select(func.current_date()))
+    moderno, antigo = [
+        await _tripulante(session, p_g=p_g) for p_g in ('3s', 'mj')
+    ]
+    for trip, mes in ((moderno, 1), (antigo, 12)):
+        await _voo(session, trip, data=date(ANO, mes, 5), arr=time(12, 30))
+    await session.commit()
+
+    itens = await _get(client, token, ano=hoje.year)
+    ranking = [i['trip_id'] for i in itens]
+
+    assert _horas(itens, antigo) == _horas(itens, moderno) == 0
+    assert ranking.index(antigo.id) < ranking.index(moderno.id)
+
+
+async def test_empate_sem_data_de_ultimo_voo_fica_depois(
+    client, session, token, frota
+):
+    """Horas só do cadastro, sem data de último voo: fica depois de quem
+    tem data, mesmo sendo o mais antigo."""
+    sem_data = await _tripulante(session, p_g='mj')
+    com_data = await _tripulante(session, p_g='3s')
+    await _cadastro(session, sem_data, date(ANO, 2, 1), C8=150)
+    await _voo(session, com_data, data=date(ANO, 3, 5), arr=time(12, 30))
+    await session.commit()
+
+    itens = await _get(client, token)
+
+    assert _horas(itens, sem_data) == _horas(itens, com_data) == 150
+    assert [i['trip_id'] for i in itens] == [com_data.id, sem_data.id]
+
+
 async def test_ordem_pelas_horas_com_saldo(client, session, token, frota):
-    """Maior `h_ano` primeiro, somado o saldo; empate pelo id."""
-    voou = await _tripulante(session)
-    empate = await _tripulante(session)
+    """Maior `h_ano` primeiro, somado o saldo; empate pela antiguidade."""
+    voou = await _tripulante(session, p_g='mj')
+    empate = await _tripulante(session, p_g='3s')
     com_saldo = await _tripulante(session)
     await _voo(session, voou, data=date(ANO, 3, 10), arr=time(12, 30))
     await _voo(session, empate, data=date(ANO, 3, 10), arr=time(12, 30))

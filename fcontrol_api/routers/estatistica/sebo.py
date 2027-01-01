@@ -102,6 +102,10 @@ async def list_sebo(
     outra organização no mesmo projeto) aparece só na nova e leva as
     horas.
 
+    Ordem: mais horas primeiro; com as mesmas horas, quem está há mais
+    tempo sem voar (sem data de último voo, fica depois) e, no mesmo dia,
+    o mais antigo. Quem tem 0h vem por antiguidade.
+
     `data_ult_voo` é o último voo da pessoa no projeto, nas mesmas
     posições das horas, incluindo o informado no cadastro de horas
     anteriores (fora com `pos`), sem a fronteira das horas.
@@ -147,6 +151,7 @@ async def list_sebo(
             Tripulante.func,
             Tripulante.oper,
             Tripulante.active,
+            User.antiguidade,
             CartaoSaude.cemal.label('cartao_cemal'),
             CartaoSaude.tovn.label('cartao_tovn'),
             CartaoSaude.imae.label('cartao_imae'),
@@ -211,7 +216,13 @@ async def list_sebo(
             for r in rows
             if horas[r.trip_id] > 0 or (not passado and r.active)
         ),
-        key=lambda r: (-horas[r.trip_id], r.trip_id),
+        key=lambda r: (
+            -horas[r.trip_id],
+            # Sem horas, o último voo (de outro ano) não desempata.
+            (ultimos[r.trip_id] or date.max) if horas[r.trip_id] else date.min,
+            r.antiguidade,
+            r.trip_id,
+        ),
     )
     items = [
         SeboTripOut(
