@@ -1,8 +1,7 @@
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from http import HTTPStatus
 from typing import Annotated
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy import select
@@ -28,7 +27,6 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 router = APIRouter(prefix='/tripulantes', tags=['estatistica'])
-FUSO_LOCAL = ZoneInfo('America/Sao_Paulo')
 
 
 @router.get(
@@ -43,7 +41,11 @@ async def get_relatorio_mensal(
     ano: Annotated[int | None, Query(ge=2020, le=9999)] = None,
     mes: Annotated[int | None, Query(ge=1, le=12)] = None,
 ) -> ApiResponse[RelatorioMensal]:
-    """Etapas e acumulados até o mês, com acesso dono-ou-permissão."""
+    """Etapas e acumulados até o mês, com acesso dono-ou-permissão.
+
+    Etapas com data posterior a hoje (dia UTC, como a data da etapa)
+    ficam fora de tudo.
+    """
     trip = await session.scalar(
         select(Tripulante).where(
             Tripulante.id == trip_id,
@@ -63,7 +65,7 @@ async def get_relatorio_mensal(
         'view',
         trip.user_id,
     )
-    hoje = datetime.now(FUSO_LOCAL).date()
+    hoje = datetime.now(UTC).date()
     ref_ano = ano if ano is not None else hoje.year
     ref_mes = mes if mes is not None else hoje.month
     inicio = date(ref_ano, ref_mes, 1)

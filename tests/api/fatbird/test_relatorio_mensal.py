@@ -403,6 +403,29 @@ async def test_voos_futuros_nao_compoem_relatorio_ou_acumulados(
         assert real[key]['ultimo_voo'] == hoje.isoformat()
 
 
+async def test_voo_da_noite_de_brasilia_entra_pelo_dia_zulu(
+    client,
+    session,
+    trip_user,
+    trip_token,
+    monthly_refs,
+    monthly_clock,
+):
+    """Às 22h de 15/03 em Brasília já é 16/03 Zulu, a data da etapa."""
+    _, trip = trip_user
+    monthly_clock(datetime(2026, 3, 16, 1, tzinfo=timezone.utc))
+    await criar_etapa(session, monthly_refs, trip.id, data=date(2026, 3, 16))
+    await criar_etapa(session, monthly_refs, trip.id, data=date(2026, 3, 17))
+    await session.commit()
+
+    real = (await consultar(client, trip.id, trip_token, ano=2026, mes=3))[
+        'aeronaves'
+    ]
+    assert [row['data'] for row in real['etapas']] == ['2026-03-16']
+    for key in ('total', 'acumulado_ano', 'acumulado_geral'):
+        assert real[key]['etapas'] == 1
+
+
 async def test_tempo_sem_regime_desconta_o_nvg_uma_vez(
     client, session, trip_user, trip_token, monthly_refs
 ):
@@ -603,17 +626,17 @@ async def test_sem_org_ativa(client, trip_user, token_sistema):
     assert response.status_code == HTTPStatus.BAD_REQUEST
 
 
-async def test_defaults_ano_e_mes_locais(
+async def test_defaults_ano_e_mes_do_dia_zulu(
     client, trip_user, trip_token, monthly_clock
 ):
     _, trip = trip_user
-    # UTC ja virou janeiro, mas o calendario local ainda e dezembro.
+    # Em Brasilia ainda e dezembro; o dia da etapa ja e de janeiro.
     monthly_clock(datetime(2026, 1, 1, 2, tzinfo=timezone.utc))
     response = await client.get(url(trip.id), headers=auth(trip_token))
     assert response.status_code == HTTPStatus.OK
     report = response.json()['data']
-    assert report['ano'] == 2025
-    assert report['mes'] == 12
+    assert report['ano'] == 2026
+    assert report['mes'] == 1
 
 
 async def test_mes_futuro_vazio_mantem_historico_ate_hoje(
