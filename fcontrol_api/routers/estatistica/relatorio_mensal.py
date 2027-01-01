@@ -14,7 +14,7 @@ from fcontrol_api.schemas.estatistica.relatorio_anual import (
     TripulanteRelatorio,
 )
 from fcontrol_api.schemas.estatistica.relatorio_mensal import RelatorioMensal
-from fcontrol_api.schemas.response import ApiResponse
+from fcontrol_api.schemas.response import ApiErrorResponse, ApiResponse
 from fcontrol_api.security import (
     ActiveOrg,
     ensure_org_permission_or_owner,
@@ -32,14 +32,34 @@ router = APIRouter(prefix='/tripulantes', tags=['estatistica'])
 @router.get(
     '/{trip_id}/relatorio-mensal',
     summary='Obter relatório mensal de voo de um tripulante',
+    responses={
+        HTTPStatus.NOT_FOUND: {
+            'model': ApiErrorResponse,
+            'description': 'Tripulante não encontrado na unidade ativa',
+        },
+    },
 )
 async def get_relatorio_mensal(
     trip_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
     session: Session,
     active_org: ActiveOrg,
     current_user: CurrentUser,
-    ano: Annotated[int | None, Query(ge=2020, le=9999)] = None,
-    mes: Annotated[int | None, Query(ge=1, le=12)] = None,
+    ano: Annotated[
+        int | None,
+        Query(
+            ge=2020,
+            le=9999,
+            description='Ano do relatório; sem ele, o do dia UTC',
+        ),
+    ] = None,
+    mes: Annotated[
+        int | None,
+        Query(
+            ge=1,
+            le=12,
+            description='Mês do relatório; sem ele, o do dia UTC',
+        ),
+    ] = None,
 ) -> ApiResponse[RelatorioMensal]:
     """Etapas e acumulados até o mês, com acesso dono-ou-permissão.
 
